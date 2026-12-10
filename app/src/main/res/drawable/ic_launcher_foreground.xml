@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 픽셀로 그린 ">_" 프롬프트 -->
+    <path android:fillColor="#39FF6A"
+        android:pathData="M36,40h6v6h-6zM42,46h6v6h-6zM48,52h6v6h-6zM42,58h6v6h-6zM36,64h6v6h-6zM58,64h18v6h-18z" />
+</vector>

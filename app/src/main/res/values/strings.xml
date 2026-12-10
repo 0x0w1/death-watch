@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Vox Terminal</string>
+    <string name="notification_listener_label">Vox Terminal 알림 수신</string>
+</resources>

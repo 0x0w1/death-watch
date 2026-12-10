@@ -1,0 +1,31 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+.kotlin/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+.navigation/
+
+# 로컬 설정 · 서명 키 (커밋 금지)
+local.properties
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+
+# 빌드 산출물
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# 로그 · OS
+*.log
+.DS_Store

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  debug 빌드는 testOnly: 키오스크 배포(kiosk)로 기기 소유자를 걸어도
+  restore_stock.sh 의 `dpm remove-active-admin` 으로 풀 수 있게 한다.
+  (설치할 때 adb install -t 가 필요하다)
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:testOnly="true" tools:replace="android:testOnly" />
+</manifest>

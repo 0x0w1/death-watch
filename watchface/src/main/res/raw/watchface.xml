@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cogitator Terminal 워치페이스 (Watch Face Format v2).
+  WFF는 코드를 돌릴 수 없어서 글자를 한 자씩 찍거나 진동을 줄 수 없다.
+  대신 같은 인광 팔레트와 픽셀 폰트, 깜박이는 커서로 런처 앱과 모양을 맞춘다.
+-->
+<WatchFace width="450" height="450">
+    <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+    <Metadata key="PREVIEW_TIME" value="10:08:32" />
+
+    <Scene backgroundColor="#ff000000">
+
+        <PartText x="75" y="92" width="300" height="30">
+            <Text align="CENTER">
+                <Font family="galmuri_mono11" size="22" color="#ffffb000">
+                    <Template>++ VOX // 07 ++</Template>
+                </Font>
+            </Text>
+        </PartText>
+
+        <DigitalClock x="45" y="140" width="360" height="110">
+            <TimeText format="hh:mm" hourFormat="24" align="CENTER" x="0" y="0" width="360" height="110">
+                <Font family="galmuri_mono11" size="104" color="#ff39ff6a" />
+            </TimeText>
+        </DigitalClock>
+
+        <PartText x="75" y="252" width="300" height="30">
+            <Text align="CENTER">
+                <Font family="galmuri_mono11" size="22" color="#ff1e8c3c">
+                    <Template>%s.%s.%s<Parameter expression="[YEAR]" /><Parameter expression="[MONTH]" /><Parameter expression="[DAY]" /></Template>
+                </Font>
+            </Text>
+        </PartText>
+
+        <PartText x="75" y="298" width="270" height="30">
+            <Text align="START">
+                <Font family="galmuri_mono11" size="24" color="#ff39ff6a">
+                    <Template>&gt; PWR %s PCT<Parameter expression="[BATTERY_PERCENT]" /></Template>
+                </Font>
+            </Text>
+        </PartText>
+
+        <!-- 초마다 깜박이는 블록 커서 -->
+        <PartDraw x="244" y="300" width="16" height="26">
+            <Rectangle x="0" y="0" width="16" height="26">
+                <Fill color="#ff39ff6a" />
+            </Rectangle>
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Transform target="alpha" value="([SECOND] % 2) * 255" />
+        </PartDraw>
+
+    </Scene>
+</WatchFace>
