@@ -226,6 +226,31 @@ class Languages(unittest.TestCase):
             with self.assertRaises(fw.Refused): fw.parse_languages(bad)
 
 
+try:
+    import PIL  # noqa: F401
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
+
+
+@unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+class Hangul(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import gen_fit3_hangul as g
+        cls.g = g; cls.glyphs = g.render(); cls.t = g.build(cls.glyphs)
+
+    def test_every_glyph_is_exact(self):
+        self.assertEqual(len(self.glyphs), 11172 + 51)
+        for cp, rows in self.glyphs.items(): self.assertEqual(self.g.decode(self.t, cp), rows, "U+%04X" % cp)
+        self.assertIsNone(self.g.decode(self.t, 0x41)); self.assertIsNone(self.g.decode(self.t, 0x3164))
+
+    def test_fits_the_free_flash_and_the_header_is_current(self):
+        self.assertLess(self.g.table_bytes(self.t), 40000)
+        self.assertLessEqual(len(self.t["rows"]), 256)
+        self.assertEqual(open(self.g.OUT, encoding="utf-8").read(), self.g.emit(self.t), "run scripts/gen_fit3_hangul.py")
+
+
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
 class Loader(unittest.TestCase):
     def test_build(self):

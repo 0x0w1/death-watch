@@ -8,7 +8,11 @@
  *   2 TALLY  : persistent counter (+1 / -1 / long-press reset) saved to /user/deathwatch.sav
  * Row-2 keys: THEME (3 factions), VIB (cycle haptic patterns 1..12), ON/AUTO (keep screen awake).
  *
- * Rules of .f3x: no mutable globals, no libc, no libgcc, ASCII only. */
+ * Rules of .f3x: no mutable globals, no libc, no libgcc, ASCII only.
+ *
+ * VOX_HANGUL (defined by the firmware mode, fit3/fw/home.c; never in the .f3x, which has no room for it): notifications keep Hangul (U+AC00..U+D7A3 and the compatibility
+ * jamo U+3131..U+3163) instead of '?'. The log rows get a font of their own that draws those code points from fit3/fw/hangul_font.h (Galmuri, every syllable, at twice its
+ * 12 px) and hands every other one to the Roboto font. Lines are measured in columns: an ASCII character 1, a Hangul one 2 (24 px). */
 #include "ui.h"
 
 /* ---- firmware functions not in ui.h (fit3-toolkit docs/symbols.csv & docs/details.md, R390XXU0AZA3 only) ---- */
@@ -51,6 +55,15 @@ static __attribute__((noinline)) void w_keep(u32 v) { wm_set_screen_off_disabled
 #define KEY1_Y 270
 #define KEY2_Y 334
 #define KEY_H 52
+#ifdef VOX_HANGUL
+#define LINE_BYTES (COLS * 3 / 2 + 2)                                      /* a Hangul character: 3 bytes, 2 columns */
+#define ROW_CAP (LINE_BYTES + 2)                                           /* a row's label text: a line and the cursor */
+#define TMP_BYTES 128
+#else
+#define LINE_BYTES (COLS + 1)
+#define ROW_CAP TXT_MAX
+#define TMP_BYTES 80
+#endif
 
 /* ---- faction presets (RGB565) ---- */
 #define THEMES 3
@@ -62,13 +75,91 @@ static const u16 THEME_KEY_BG[THEMES] = { 0x00c0, 0x2080, 0x2000 };
 
 static const char *const DEMOS[4] = {
     "[VOX] DROP INBOUND",
+#ifdef VOX_HANGUL
+    "[VOX] \xea\xb0\x95\xed\x95\x98 \xea\xb0\x9c\xec\x8b\x9c",                              /* "[VOX] 강하 개시" */
+    "[CMD] HOLD SECTOR 7",
+    "[VOX] \xed\x99\xa9\xec\xa0\x9c\xeb\xa5\xbc \xec\x9c\x84\xed\x95\x98\xec\x97\xac",  /* "[VOX] 황제를 위하여" */
+#else
     "[AUSPEX] XENOS PING",
     "[CMD] HOLD SECTOR 7",
     "[VOX] EMPEROR WATCH",
+#endif
 };
 static const u8 PRESET_MIN[6] = { 0, 1, 3, 5, 10, 25 };
 
-typedef struct { char t[COLS + 1]; u8 accent, pad[3]; } Line;
+#ifdef VOX_HANGUL
+/* ---- Hangul: a font that draws Hangul from fit3/fw/hangul_font.h and passes every other code point to a Roboto font ----
+ * The LVGL 8.3 of R390XXU0AZA3 (LV_USE_LARGE_COORD: lv_coord_t is 32 bits). lv_font_t is 32 bytes (lv_font_load allocates 32; lv_font_get_glyph_dsc_fmt_txt reads dsc at +20);
+ * lv_font_glyph_dsc_t: resolved_font +0, adv_w +4, box_w +6, box_h +8, ofs_x +10, ofs_y +12, bpp (4 bits) and is_placeholder (1 bit) in the byte at +14
+ * (lv_font_get_glyph_dsc_fmt_txt 0x2c288d70 writes those). A 1 bpp bitmap is rows of dots, most significant bit first, with no padding between rows. */
+#include "fw/hangul_font.h"
+#define HG_SCALE 2
+#define HG_W (HG_DOTS * HG_SCALE)                                          /* 24 */
+#define HG_H (HG_GLYPH_ROWS * HG_SCALE)                                    /* 22 */
+typedef struct VFont VFont;
+typedef struct { const VFont *resolved; u16 adv_w, box_w, box_h; short ofs_x, ofs_y; u8 flags, pad; } VGlyph;
+struct VFont {
+    int (*glyph)(const VFont *f, VGlyph *g, u32 letter, u32 next);
+    const u8 *(*bitmap)(const VFont *f, u32 letter);
+    i32 line_height, base_line; u8 subpx; signed char ul_pos, ul_thick; u8 pad; const void *dsc; const VFont *fallback; void *user_data;
+};
+typedef struct { VFont f; const VFont *base; i32 ofs_y; u8 bmp[HG_W / 8 * HG_H]; } HFont;
+typedef char vfont_is_32_bytes[sizeof(VFont) == 32 ? 1 : -1];
+
+/* the 11 rows of a Hangul syllable or jamo (fit3/fw/hangul_font.h; scripts/gen_fit3_hangul.py decode() is the same); 0 for any other code point */
+static int hg_rows(u32 cp, u16 *r) {
+    const u8 *top, *bot;
+    if (cp - 0xac00u < 11172u) {
+        u32 s = cp - 0xac00u, lv = s / 28u, v = lv % 21u, b = HG_SYL[s];
+        top = HG_TOP[HG_LV_TOP[HG_LV_START[lv] + (b & 7u)]];
+        bot = HG_BOT[HG_VT_BOT[HG_VT_START[v * 28u + s % 28u] + (b >> 3)]];
+    } else if (cp - 0x3131u < 51u) {
+        top = HG_JAMO[cp - 0x3131u]; bot = top + HG_TOP_ROWS;
+    } else return 0;
+    for (u32 i = 0; i < HG_TOP_ROWS; i++) r[i] = HG_ROWS[top[i]];
+    for (u32 i = HG_TOP_ROWS; i < HG_GLYPH_ROWS; i++) r[i] = HG_ROWS[bot[i - HG_TOP_ROWS]];
+    return 1;
+}
+static int hf_glyph(const VFont *f, VGlyph *g, u32 letter, u32 next) {
+    const HFont *h = (const HFont *)f;
+    if (letter - 0xac00u >= 11172u && letter - 0x3131u >= 51u) return h->base->glyph(h->base, g, letter, next);
+    g->adv_w = HG_W; g->box_w = HG_W; g->box_h = HG_H; g->ofs_x = 0; g->ofs_y = (short)h->ofs_y;
+    g->flags = (u8)((g->flags & ~31u) | 1u);                                /* bpp 1, not a placeholder */
+    return 1;
+}
+static const u8 *hf_bitmap(const VFont *f, u32 letter) {
+    HFont *h = (HFont *)f; u16 r[HG_GLYPH_ROWS];
+    if (!hg_rows(letter, r)) return h->base->bitmap(h->base, letter);
+    u8 *o = h->bmp;
+    for (u32 y = 0; y < HG_GLYPH_ROWS; y++) {
+        u32 e = 0;                                                         /* the row with every dot doubled: 24 bits, the leftmost dot at bit 23 */
+        for (u32 x = 0; x < HG_DOTS; x++) if (r[y] >> (HG_DOTS - 1 - x) & 1u) e |= 3u << (HG_W - 2 - 2 * x);
+        for (u32 k = 0; k < HG_SCALE; k++) { o[0] = (u8)(e >> 16); o[1] = (u8)(e >> 8); o[2] = (u8)e; o += 3; }
+    }
+    return h->bmp;
+}
+/* a copy of the Roboto font `base` with our two functions; the 22 px glyph is centred on the line, which grows to 24 px if it is smaller */
+static const void *hf_init(HFont *h, const void *base) {
+    mcopy(&h->f, base, sizeof(VFont)); h->base = (const VFont *)base;
+    h->f.glyph = hf_glyph; h->f.bitmap = hf_bitmap; h->f.fallback = 0;
+    if (h->f.line_height < HG_H + 2) h->f.line_height = HG_H + 2;
+    h->ofs_y = h->f.line_height / 2 - HG_H / 2 - h->f.base_line;
+    return &h->f;
+}
+static u32 u8len(u8 c) { return c < 0xc0u ? 1u : c < 0xe0u ? 2u : c < 0xf0u ? 3u : 4u; }
+/* a row's label: like set_txt, with room for UTF-8 */
+static void set_row(lv_obj_t *lab, char *cache, const char *t) {
+    u32 i = 0;
+    while (i < ROW_CAP - 1 && t[i] && cache[i] == t[i]) i++;
+    if (cache[i] == t[i]) return;
+    for (i = 0; i < ROW_CAP - 1 && t[i]; i++) cache[i] = t[i];
+    cache[i] = 0; lv_label_set_text(lab, cache);
+}
+#else
+#define set_row set_txt
+#endif
+
+typedef struct { char t[LINE_BYTES]; u8 accent, pad[3]; } Line;
 typedef struct { u32 magic, theme, tally, keep_on; } SaveFile;
 
 typedef struct {
@@ -80,10 +171,13 @@ typedef struct {
     u32 now, last_buzz, last_scan;
     u32 seen[SEEN], seen_n;
     u8 *rec;
-    char tmp[80];
+    char tmp[TMP_BYTES];
     lv_obj_t *hdr, *sub, *big, *row[LINES], *key[6], *key_lab[6], *rule[2];
     lv_timer_t *timer;
-    char c_hdr[TXT_MAX], c_sub[TXT_MAX], c_big[TXT_MAX], c_row[LINES][TXT_MAX];
+    char c_hdr[TXT_MAX], c_sub[TXT_MAX], c_big[TXT_MAX], c_row[LINES][ROW_CAP];
+#ifdef VOX_HANGUL
+    HFont hfont;
+#endif
 } Vox;
 
 /* ---- helpers (no libc) ---- */
@@ -95,6 +189,26 @@ static __attribute__((noinline)) void save_now(Vox *s) {
     blob_save(SAVE_PATH, &f, sizeof f); s->dirty = 0;
 }
 
+#ifdef VOX_HANGUL
+/* notification text -> the log: ASCII in upper case, Hangul kept (2 columns), anything else '?'. At most `cols` columns and n - 1 bytes; never cuts a character. */
+static char *ascii_upper(char *d, const u8 *src, u32 max, u32 n, u32 cols) {
+    u32 i = 0, o = 0, w = 0;
+    while (i < max && src[i] && w < cols) {
+        u8 c = src[i];
+        if (c < 0x80) { if (o + 1 >= n) break; d[o++] = (char)(c < 32 ? ' ' : (c >= 'a' && c <= 'z') ? c - 32 : c); i++; w++; continue; }
+        if (c >> 4 == 0xe && i + 2 < max && (src[i + 1] & 0xc0) == 0x80 && (src[i + 2] & 0xc0) == 0x80) {
+            u32 cp = (c & 15u) << 12 | (src[i + 1] & 63u) << 6 | (src[i + 2] & 63u);
+            if (cp - 0xac00u < 11172u || cp - 0x3131u < 51u) {
+                if (w + 2 > cols || o + 3 >= n) break;
+                d[o] = (char)c; d[o + 1] = (char)src[i + 1]; d[o + 2] = (char)src[i + 2]; o += 3; i += 3; w += 2; continue;
+            }
+        }
+        if (o + 1 >= n) break;
+        d[o++] = '?'; w++; i++; while (i < max && (src[i] & 0xc0) == 0x80) i++;
+    }
+    d[o] = 0; return d + o;
+}
+#else
 static char *ascii_upper(char *d, const u8 *src, u32 max, u32 n) {
     u32 i = 0, o = 0;
     while (i < max && src[i] && o + 1 < n) {
@@ -104,6 +218,7 @@ static char *ascii_upper(char *d, const u8 *src, u32 max, u32 n) {
     }
     d[o] = 0; return d + o;
 }
+#endif
 
 /* ---- queue ---- */
 static __attribute__((noinline)) void enqueue(Vox *s, const char *text, u8 accent) {
@@ -113,7 +228,16 @@ static __attribute__((noinline)) void enqueue(Vox *s, const char *text, u8 accen
         Line *l = &s->queue[s->q_tail++ % QUEUE];
         u32 p = 0;
         if (!accent && !i) { l->t[0] = '>'; l->t[1] = ' '; p = 2; }
+#ifdef VOX_HANGUL
+        u32 w = p;                                                         /* columns: a 3-byte (Hangul) character takes 2; a line never splits one */
+        while (text[i]) {
+            u32 n = u8len((u8)text[i]), cw = n == 3 ? 2 : 1;
+            if (w + cw > COLS) break;
+            mcopy(l->t + p, text + i, n); p += n; i += n; w += cw;
+        }
+#else
         while (text[i] && p < COLS) l->t[p++] = text[i++];
+#endif
         l->t[p] = 0; l->accent = accent;
     } while (text[i]);
 }
@@ -131,8 +255,13 @@ static void scan_notices(Vox *s, int announce) {
         if (i < SEEN && i < s->seen_n) continue;
         s->seen[s->seen_n++ % SEEN] = seq; if (s->seen_n >= 2 * SEEN) s->seen_n -= SEEN;
         if (!announce) continue;
+#ifdef VOX_HANGUL
+        char *b = ascii_upper(s->tmp, s->rec + NOTICE_TITLE, 0xa2, 40, 15); *b++ = ':';
+        ascii_upper(b, s->rec + NOTICE_TEXT, 0x222, (u32)(s->tmp + sizeof s->tmp - b), QUEUE * COLS);
+#else
         char *b = ascii_upper(s->tmp, s->rec + NOTICE_TITLE, 0xa2, 16); *b++ = ':';
         ascii_upper(b, s->rec + NOTICE_TEXT, 0x222, (u32)(s->tmp + sizeof s->tmp - b));
+#endif
         enqueue(s, s->tmp, 1);
     }
 }
@@ -160,7 +289,7 @@ static __attribute__((noinline)) void style_keys(Vox *s) {
 }
 
 static __attribute__((noinline)) void render(Vox *s) {
-    u32 t = s->theme; char b[TXT_MAX], *p;
+    u32 t = s->theme; char b[ROW_CAP], *p;
 
     u32 bat = battery_percent_get();
     p = put(b, "PWR"); p = bat <= 100u ? putn(p, bat, 1) : put(p, "--");
@@ -197,14 +326,14 @@ static __attribute__((noinline)) void render(Vox *s) {
         lv_obj_t *lab = s->row[r];
         if (r < LINES - 1) {
             i32 idx = (i32)s->hist_n - (i32)(LINES - 1) + (i32)r;
-            if (idx < 0) { set_txt(lab, s->c_row[r], ""); continue; }
+            if (idx < 0) { set_row(lab, s->c_row[r], ""); continue; }
             const Line *l = &s->hist[(u32)idx % LINES];
-            set_txt(lab, s->c_row[r], l->t); w_tc(lab, l->accent ? THEME_ACC[t] : THEME_FG[t]);
+            set_row(lab, s->c_row[r], l->t); w_tc(lab, l->accent ? THEME_ACC[t] : THEME_FG[t]);
         } else if (s->typing) {
             mcopy(b, s->cur.t, s->cur_len); b[s->cur_len] = '_'; b[s->cur_len + 1] = 0;
-            set_txt(lab, s->c_row[r], b); w_tc(lab, s->cur.accent ? THEME_ACC[t] : THEME_FG[t]);
+            set_row(lab, s->c_row[r], b); w_tc(lab, s->cur.accent ? THEME_ACC[t] : THEME_FG[t]);
         } else {
-            set_txt(lab, s->c_row[r], ((s->now / 500) & 1) ? "> _" : "> "); w_tc(lab, THEME_FG[t]);
+            set_row(lab, s->c_row[r], ((s->now / 500) & 1) ? "> _" : "> "); w_tc(lab, THEME_FG[t]);
         }
     }
 }
@@ -262,7 +391,12 @@ static void tick(lv_timer_t *tm) {
         if (s->cur.accent) buzz(s, 4);
     } else if (s->typing) {
         if (s->cur.t[s->cur_len]) {
+#ifdef VOX_HANGUL
+            u8 c = (u8)s->cur.t[s->cur_len]; s->cur_len += u8len(c);       /* one character per tick, whatever its UTF-8 length */
+            if (c != ' ' && s->now - s->last_buzz >= BUZZ_GAP_MS) buzz(s, 1);
+#else
             if (s->cur.t[s->cur_len++] != ' ' && s->now - s->last_buzz >= BUZZ_GAP_MS) buzz(s, 1);
+#endif
         } else {
             mcopy(&s->hist[s->hist_n++ % LINES], &s->cur, sizeof(Line));
             s->typing = 0;
@@ -293,7 +427,13 @@ static void *vox_create(lv_obj_t *root) {
     s->sub = mk_c(root, 28, FT_LOG);
     s->big = mk_c(root, 62, FT_POINT);
     for (int i = 0; i < 2; i++) s->rule[i] = mk_box(root, 6, 52 + i * 66, SCREEN_W - 12, 1, 0, 0);
-    for (u32 r = 0; r < LINES; r++) s->row[r] = mk_text(root, 10, LOG_Y + (i32)r * ROW_H, 236, FT_LOG, C_WHITE, ALIGN_LEFT, "");
+#ifdef VOX_HANGUL
+    const void *row_font = hf_init(&s->hfont, FT_LOG);                     /* freed with s: the rows are deleted after the screen's DELETE event and never draw again */
+#define ROW_FONT row_font
+#else
+#define ROW_FONT FT_LOG
+#endif
+    for (u32 r = 0; r < LINES; r++) s->row[r] = mk_text(root, 10, LOG_Y + (i32)r * ROW_H, 236, ROW_FONT, C_WHITE, ALIGN_LEFT, "");
     for (int i = 0; i < 6; i++) {
         s->key[i] = mk_box(root, 3 + (i % 3) * 84, i < 3 ? KEY1_Y : KEY2_Y, 82, KEY_H, 2, C_BLACK);
         s->key_lab[i] = mk_text(s->key[i], 0, 14, 82, FT_LOG, C_WHITE, ALIGN_CENTER, "");
