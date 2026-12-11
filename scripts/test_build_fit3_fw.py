@@ -264,6 +264,11 @@ class Fonts(unittest.TestCase):
         self.assertEqual(open(self.gf.OUT, encoding="utf-8").read(), self.gf.generate()[0], "run scripts/gen_fit3_fonts.py")
 
 
+class ImageTheme(unittest.TestCase):
+    def test_theme_digit(self):
+        self.assertEqual([fw.image_theme(n) for n in ("dw_b000.bin", "dw_n312.bin", "dw_h515.bin", "dw_p200.bin")], [0, 3, 5, 2])
+
+
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
 class AddFile(unittest.TestCase):
     def test_resource_budget_counts_uncompressed_bytes(self):

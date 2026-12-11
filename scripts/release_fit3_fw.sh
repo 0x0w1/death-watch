@@ -7,6 +7,10 @@
 # --build-only       stop after building and checking; no upload
 # --upload-existing  upload what this script already built for the current tag (no rebuild)
 # --allow-dirty      build uncommitted changes (name gets "-dirty"; never uploaded)
+# --variant test1    a test package instead of the release: every stock language pack and no image file at all (the stock layout: tells whether the image
+#                    files stop the install)
+# --variant test2    every stock language pack and the image files of theme 0 only (29 new files, 2.6 MB on the watch: tells new files from free space)
+#                    Test packages keep the Bluetooth patches (the watch stays flashable from a PC) and may be 10 MiB .. 40 MiB.
 #
 # A release package must be 10 MiB (what fit3-toolkit f3_flash.py accepts) .. 12 MB (DW_FW_MAX_BYTES).
 # Drive layout: DeathWatch/<tag> in My Drive (DW_GDRIVE_FOLDER), made on first use, with
@@ -19,12 +23,15 @@ account=${DW_GDRIVE_ACCOUNT:-rootsik1221@gmail.com}
 # Package size: fit3-toolkit f3_flash.py takes 10 MiB .. 40 MiB; this project keeps a release at most 12 MB (English and Korean, the CRT animations).
 size_min=$((10 << 20)) size_max=${DW_FW_MAX_BYTES:-12000000}
 folder_root=${DW_GDRIVE_FOLDER:-DeathWatch}
-stock="" upload=1 existing=0 allow_dirty=0
-for arg in "$@"; do
+stock="" upload=1 existing=0 allow_dirty=0 variant=""
+args=()
+while (($#)); do if [[ "$1" == --variant ]]; then args+=("--variant=${2:-}"); shift 2; else args+=("$1"); shift; fi; done
+for arg in "${args[@]}"; do
   case "$arg" in
     --build-only) upload=0 ;;
     --upload-existing) existing=1 ;;
     --allow-dirty) allow_dirty=1 ;;
+    --variant=*) variant=${arg#--variant=} ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) [[ -z "$stock" ]] || { echo "one stock package only" >&2; exit 2; }; stock=$arg ;;
   esac
@@ -49,7 +56,13 @@ if [[ -z "$tag" ]]; then
   ((allow_dirty)) || fail "HEAD has no vX.Y.Z tag: release it first (the package of a release is built from its tag)"
   tag="untagged"
 fi
-name="deathwatch-fw-$tag$dirty"
+case "$variant" in
+  "") build_args=(--no-bluetooth-patches); bt=False; langs="en,ko"; images="all" ;;
+  test1) build_args=(--languages all --no-fx); bt=True; langs="all"; images="none"; size_max=$((40 << 20)) ;;
+  test2) build_args=(--languages all --fx-themes 0); bt=True; langs="all"; images="theme 0"; size_max=$((40 << 20)) ;;
+  *) fail "unknown --variant $variant (test1, test2)" ;;
+esac
+name="deathwatch-fw-$tag$dirty${variant:+-$variant}"
 out="$repo/build/fit3/release"
 folder_path="$folder_root/$tag"
 
@@ -90,17 +103,17 @@ else
   python3 -I "$here/gen_fit3_fonts.py" --check >/dev/null || fail "fit3/fw/fonts.h is out of date: run make fit3-fonts"
   python3 -I "$here/test_build_fit3_fw.py" >/dev/null 2>&1 || fail "scripts/test_build_fit3_fw.py fails"
   mkdir -p "$out"
-  python3 -I "$here/build_fit3_fw.py" "$stock" "$out/$name.bin" --no-bluetooth-patches >/dev/null || fail "build_fit3_fw.py failed (it runs validate_fwd.py on the package)"
+  python3 -I "$here/build_fit3_fw.py" "$stock" "$out/$name.bin" "${build_args[@]}" >/dev/null || fail "build_fit3_fw.py failed (it runs validate_fwd.py on the package)"
   size=$(wc -c < "$out/$name.bin" | tr -d ' ')
   ((size >= size_min && size <= size_max)) || fail "$name.bin is $size bytes: a release must be $size_min..$size_max bytes"
   (cd "$out" && shasum -a 256 "$name.bin" > "$name.bin.sha256")
-  python3 -I - "$out/$name.build-info.json" "$tag" "$(git -C "$repo" rev-parse HEAD)" "$dirty" "$stock_sha" "$out/$name.bin" <<'PY'
+  python3 -I - "$out/$name.build-info.json" "$tag" "$(git -C "$repo" rev-parse HEAD)" "$dirty" "$stock_sha" "$out/$name.bin" "$variant" "$langs" "$images" "$bt" <<'PY'
 import datetime, hashlib, json, os, sys
-f, tag, commit, dirty, stock, pkg = sys.argv[1:]
+f, tag, commit, dirty, stock, pkg, variant, langs, images, bt = sys.argv[1:]
 json.dump(dict(version=tag, commit=commit, dirty=bool(dirty), firmware="R390XXU0AZA3", stock_sha256=stock,
                sha256=hashlib.sha256(open(pkg, "rb").read()).hexdigest(), size=os.path.getsize(pkg),
-               languages="en,ko", helmet_types=["ASSAULT", "VANGUARD", "HEAVY", "GREY KNIGHT", "STEEL CHAOS", "SKULL"],
-               crt_animations=True, helmets=True, bluetooth_patches=False, built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
+               variant=variant or "release", languages=langs, image_files=images, helmet_types=["ASSAULT", "VANGUARD", "HEAVY", "GREY KNIGHT", "STEEL CHAOS", "SKULL"],
+               bluetooth_patches=(bt == "True"), built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
           open(f, "w"), indent=2); open(f, "a").write("\n")
 PY
   echo "Built and checked: $out/$name.bin"

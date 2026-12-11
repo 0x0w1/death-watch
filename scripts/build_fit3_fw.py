@@ -328,12 +328,18 @@ def add_file(p, path, raw, template=FX_TEMPLATE):
 CACHE = os.path.join(ROOT, "build", "fit3", "cache")                      # rendered helmets, reused while scripts/gen_fit3_helmet.py is unchanged
 
 
-def add_fx(p):
+def image_theme(name):
+    """the theme digit of an image file name: dw_<kind><theme><nn>.bin"""
+    return int(name[4])
+
+
+def add_fx(p, themes=None):
     """the image files of fit3/fw/face.c in /nand/system/image/: the CRT animations (scripts/gen_fit3_fx.py) and the turning helmets
     (scripts/gen_fit3_helmet.py); returns (count, bytes on the watch)"""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import gen_fit3_fx, gen_fit3_helmet
     frames = dict(gen_fit3_fx.generate()); frames.update(gen_fit3_helmet.generate(CACHE))
+    if themes is not None: frames = {n: b for n, b in frames.items() if image_theme(n) in themes}   # a test package: only these themes
     for n, raw in sorted(frames.items()): add_file(p, gen_fit3_fx.DEVICE_DIR + n, raw)
     return len(frames), sum(len(b) for b in frames.values())
 
@@ -353,7 +359,7 @@ def check_resource_budget(package, stock_resources, languages):
     return installed
 
 
-def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None, fx=True):
+def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None, fx=True, fx_themes=None):
     import fwd, build_package as bp
     work = tempfile.mkdtemp(prefix="dw_fw_")
     loader, syms = compile_loader(tk, work)
@@ -378,7 +384,7 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
     kept = sorted(path.rsplit("/", 1)[1] for path in p.paths() if LANG_RE.match(path))
     print("language packs: %d kept (%s), %d dropped, %d -> %d bytes of components" % (len(kept), ", ".join(kept), len(dropped), before, sum(len(z) for z in p.zips)))
     if fx:
-        n, raw_bytes = add_fx(p)
+        n, raw_bytes = add_fx(p, fx_themes)
         print("image files (CRT animations, helmets): %d in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))
     try:
         installed = check_resource_budget(p, stock_resources, languages)
@@ -416,6 +422,7 @@ def main():
     ap.add_argument("--no-bluetooth-patches", action="store_true", help="leave the stock Bluetooth behaviour (the final package)")
     ap.add_argument("--languages", default=DEFAULT_LANGUAGES, help="language packs to keep, comma-separated codes with all their regional variants (default %(default)s; en is required), or all")
     ap.add_argument("--no-fx", action="store_true", help="leave out the CRT animation files (the package may then be too small for f3_flash.py)")
+    ap.add_argument("--fx-themes", help="only the image files of these themes, comma-separated digits (a test package: few new files on the watch)")
     ap.add_argument("--allow-external-refs", action="store_true", help="hook functions that other code also references (read them first)")
     a = ap.parse_args()
     tk = toolkit(a.toolkit)
@@ -429,7 +436,11 @@ def main():
         languages = parse_languages(a.languages)
     except Refused as e:
         ap.error(str(e))
-    build(a.stock, a.out, tk, {0x02} | (set() if a.no_menu else {0x07}), not a.no_bluetooth_patches, a.allow_external_refs, a.analyze, languages, not a.no_fx)
+    fx_themes = None
+    if a.fx_themes:
+        try: fx_themes = {int(x) for x in a.fx_themes.split(",") if x.strip()}
+        except ValueError: ap.error("--fx-themes: comma-separated theme digits such as 0 or 0,1")
+    build(a.stock, a.out, tk, {0x02} | (set() if a.no_menu else {0x07}), not a.no_bluetooth_patches, a.allow_external_refs, a.analyze, languages, not a.no_fx, fx_themes)
 
 
 if __name__ == "__main__":

@@ -39,7 +39,7 @@ fit3-fw-emu: ## 핏3 펌웨어 모드 시계 화면(헬멧·애니메이션·한
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) $(FIT3_TOOLKIT)/local/venv/bin/python -I scripts/emu_fit3_face.py $(STOCK)
 
-fit3-fw-release: ## 태그된 커밋의 핏3 펌웨어 패키지를 만들어 Google Drive(DeathWatch/<태그>)에 올림. make fit3-fw-release STOCK=stock-aza3.bin [REL_ARGS=--build-only]
+fit3-fw-release: ## 태그된 커밋의 핏3 펌웨어 패키지를 만들어 Google Drive(DeathWatch/<태그>)에 올림. make fit3-fw-release STOCK=stock-aza3.bin [REL_ARGS=--build-only 또는 "--variant test1"]
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) scripts/release_fit3_fw.sh $(STOCK) $(REL_ARGS)
 
