@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""build_fit3_fw.py: builds a Galaxy Fit3 firmware package whose watch face and app list are Death Watch (fit3/fw/home.c), from *your own* stock package R390XXU0AZA3.
+
+    FIT3_TOOLKIT=~/src/fit3-toolkit scripts/build_fit3_fw.py --loader-only                     # compile the loader only (no stock package needed)
+    FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin --analyze                          # what would be patched, and every check, without writing anything
+    FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin build/fit3/deathwatch-fw.bin       # the package (then flash it with the toolkit's f3_flash.py)
+
+Options: --no-menu (keep the stock app list), --no-bluetooth-patches (the final package: nobody in range can connect, and you cannot flash again from a PC without a reset),
+--allow-external-refs (hook a function that other code also calls; refused by default).
+
+What it changes in the main image (every old byte is checked first; nothing is written when something is not as expected):
+  1. the loader (fit3/fw/home.c, linked at 0x2c3a0524) in the free flash, with the trampolines filled in
+  2. for window 0x02 (watch face) and 0x07 (app list): a b.w at the entry of each of its record functions (create, post-enter, event, +0x28, destroy) to the matching wrapper of
+     the loader. The stock prologue those 4 bytes overwrote is moved to the wrapper's trampoline (a bl is encoded again for its new address, an ldr from the literal pool keeps
+     its constant in the trampoline) followed by a b.w back, so the stock function still runs when the wrapper calls it
+     (FACE: STOCK, MENU: STOCK, safe mode). A prologue that is not position independent, a branch into the overwritten bytes, a function shared with another window, or another
+     reference to a hooked function stops the build.
+  3. the toolkit's two Bluetooth patches (unless --no-bluetooth-patches), the image CRC and every checksum of the package (fit3-toolkit fwd.py); the result is run through validate_fwd.py.
+The toolkit (https://github.com/yksen/fit3-toolkit) is used as a library: fwd.py, build_package.py (addresses, Bluetooth patches, b.w encoding) and ui.h. Addresses: R390XXU0AZA3 only."""
+import argparse, os, struct, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "fit3", "fw", "home.c")
+LDS = os.path.join(ROOT, "fit3", "fw", "home.ld")
+WINDOWS = ((0x02, "home", "watch face"), (0x07, "menu", "app list"))         # (window id, wrapper prefix, what it is); index = trampoline group
+FNS = ("create", "post", "event", "x28", "destroy")                         # order of the record functions (fit3-toolkit build_package.WINDOW_FNS) = trampoline order
+MUST_HOOK = ("create", "event")
+TRAMP_BYTES = 24                                                            # = TR_WORDS * 2 in fit3/fw/home.c
+PLACEHOLDER = struct.pack("<HH", 0x2000, 0x4770)                            # movs r0, #0; bx lr
+BX_LR = bytes.fromhex("7047")
+
+
+def toolkit(path):
+    path = os.path.expanduser(path or os.environ.get("FIT3_TOOLKIT") or "~/src/fit3-toolkit")
+    if not os.path.isfile(os.path.join(path, "src", "firmware", "build_package.py")):
+        sys.exit("FIT3_TOOLKIT: no yksen/fit3-toolkit checkout at %s (git clone https://github.com/yksen/fit3-toolkit ~/src/fit3-toolkit)" % path)
+    for d in ("firmware", "assets"): sys.path.insert(0, os.path.join(path, "src", d))
+    return path
+
+
+# ---------------- Thumb-2: lengths, what can be relocated, branches ----------------
+u16 = lambda b, o: struct.unpack_from("<H", b, o)[0]
+u32 = lambda b, o: struct.unpack_from("<I", b, o)[0]
+
+
+def insn_len(hw): return 4 if (hw >> 11) in (0x1d, 0x1e, 0x1f) else 2
+
+
+def ok16(hw):
+    """a 16-bit instruction that does the same thing at another address (no PC-relative operand, no branch, no IT)"""
+    if 0x4800 <= hw < 0x5000: return False                    # ldr rt, [pc, #imm]
+    if 0x4700 <= hw < 0x4800: return False                    # bx / blx
+    if 0x4400 <= hw < 0x4700:                                  # add / cmp / mov with high registers: not with pc
+        rm, rdn = (hw >> 3) & 0xf, (hw & 7) | ((hw >> 4) & 8)
+        return rm != 15 and rdn != 15
+    if hw < 0x4400: return True                                # shifts, add/sub, mov/cmp/add/sub immediate, data processing
+    if 0x5000 <= hw < 0xa000: return True                      # loads/stores (register, immediate, sp-relative)
+    if 0xa800 <= hw < 0xb000: return True                      # add rd, sp, #imm (0xa000.. is adr: pc-relative)
+    if 0xb000 <= hw < 0xb100: return True                      # add/sub sp, #imm
+    if 0xb200 <= hw < 0xb300: return True                      # sxth, sxtb, uxth, uxtb
+    if 0xb400 <= hw < 0xb600: return True                      # push
+    return hw == 0xbf00                                        # nop
+
+
+def ok32(hw1, hw2):
+    rd = (hw2 >> 8) & 0xf
+    if hw1 == 0xe92d: return True                              # push.w / stmdb sp!
+    if hw1 == 0xed2d: return True                              # vpush
+    if (hw1 & 0xfbff) in (0xf1ad, 0xf2ad, 0xf10d, 0xf20d): return rd == 13   # sub/add(w) sp, sp, #imm
+    if (hw1 & 0xfff0) in (0xf8d0, 0xf8c0): return hw1 & 0xf != 15           # ldr.w / str.w rt, [rn, #imm12], rn != pc
+    if (hw1 & 0xfbef) == 0xf04f: return rd not in (13, 15)                    # mov.w rd, #imm
+    if (hw1 & 0xfbf0) in (0xf240, 0xf2c0): return rd not in (13, 15)          # movw / movt
+    return False
+
+
+class Refused(Exception): pass
+
+
+def prologue(img, base, entry):
+    """the whole instructions at `entry` that cover the 4 bytes a b.w overwrites (4 or 6 bytes), as a list of (kind, address, raw bytes, operand):
+    "copy" (position independent: copied as is), "bl" (a call: encoded again at its new address, same target), "ldr" (ldr rt, [pc, #imm]: the constant it loads is
+    read now and kept in the trampoline). Refused if an instruction depends on its address in any other way."""
+    off, n, out = entry - base, 0, []
+    while n < 4:
+        at = entry + n; hw = u16(img, off + n)
+        if insn_len(hw) == 2:
+            if ok16(hw): out.append(("copy", at, h16(hw), None))
+            elif 0x4800 <= hw < 0x5000:
+                lit = ((at + 4) & ~3) + (hw & 0xff) * 4
+                if not (base <= lit and lit + 4 <= base + len(img)): raise Refused("%#x: literal %#x outside the image" % (at, lit))
+                out.append(("ldr", at, h16(hw), ((hw >> 8) & 7, u32(img, lit - base))))
+            else: raise Refused("%#x: %04x cannot be moved (PC-relative, a branch or unknown)" % (at, hw))
+            n += 2
+        else:
+            hw2 = u16(img, off + n + 2)
+            bt = branch_target(hw, hw2, at)
+            if ok32(hw, hw2): out.append(("copy", at, h16(hw, hw2), None))
+            elif bt and bt[0] == "bl": out.append(("bl", at, h16(hw, hw2), bt[1]))
+            else: raise Refused("%#x: %04x %04x cannot be moved (PC-relative, a branch or unknown)" % (at, hw, hw2))
+            n += 4
+    return out
+
+
+def covered(pro): return sum(len(x[2]) for x in pro)
+
+
+def assemble(pro, tramp, entry):
+    """the trampoline at `tramp`: the prologue (moved), a b.w back to the rest of the stock function, then the constants of the moved literal loads (4-aligned)"""
+    code, lits = bytearray(), []
+    n = covered(pro)
+    size = sum(4 if k in ("bl", "ldr") else len(r) for k, _, r, _ in pro) + 4                  # code incl. the b.w back
+    lit_base = tramp + ((size + 3) & ~3)
+    for kind, _, raw, arg in pro:
+        at = tramp + len(code)
+        if kind == "copy": code += raw
+        elif kind == "bl": code += encode_bl(at, arg)
+        else:
+            rt, value = arg; lit = lit_base + 4 * len(lits); lits.append(value)
+            imm = lit - ((at + 4) & ~3); assert 0 <= imm < 4096
+            code += h16(0xf8df, rt << 12 | imm)                                                   # ldr.w rt, [pc, #imm]
+    code += encode_b(tramp + len(code), entry + n)
+    assert len(code) == size
+    code += bytes(lit_base - tramp - len(code))
+    for v in lits: code += struct.pack("<I", v)
+    return bytes(code)
+
+
+def h16(*hws): return struct.pack("<%dH" % len(hws), *hws)
+
+
+def encode_b(src, dst):
+    """Thumb-2 B.W (T4) from src to dst"""
+    off = dst - (src + 4); assert off % 2 == 0 and -(1 << 24) <= off < (1 << 24), "b.w out of range"
+    s = 1 if off < 0 else 0; off &= 0x1FFFFFF; i1, i2 = (off >> 23) & 1, (off >> 22) & 1
+    j1, j2 = ~(i1 ^ s) & 1, ~(i2 ^ s) & 1
+    return struct.pack("<HH", 0xF000 | (s << 10) | ((off >> 12) & 0x3FF), 0x9000 | (j1 << 13) | (j2 << 11) | ((off >> 1) & 0x7FF))
+
+
+def encode_bl(src, dst):
+    """Thumb-2 BL (T1): like B.W but sets lr"""
+    w = bytearray(encode_b(src, dst)); w[3] |= 0x40
+    return bytes(w)
+
+
+def sx(v, bits): return v - (1 << bits) if v & (1 << (bits - 1)) else v
+
+
+def branch_target(hw1, hw2, at):
+    """(kind, target) of the branch at `at` (hw2 None for a 16-bit one), or None. Kinds: b, bcond, cbz, b.w, bl, bcond.w"""
+    if hw2 is None or insn_len(hw1) == 2:
+        if 0xe000 <= hw1 < 0xe800: return "b", at + 4 + sx(hw1 & 0x7ff, 11) * 2
+        if 0xd000 <= hw1 < 0xde00: return "bcond", at + 4 + sx(hw1 & 0xff, 8) * 2
+        if hw1 & 0xf500 == 0xb100: return "cbz", at + 4 + (((hw1 >> 9) & 1) << 6 | ((hw1 >> 3) & 0x1f) << 1)
+        return None
+    if hw1 & 0xf800 != 0xf000: return None
+    s = (hw1 >> 10) & 1; j1, j2 = (hw2 >> 13) & 1, (hw2 >> 11) & 1
+    if hw2 & 0xd000 in (0x9000, 0xd000):                       # B.W T4, BL T1
+        i1, i2 = ~(j1 ^ s) & 1, ~(j2 ^ s) & 1
+        off = sx(s << 24 | i1 << 23 | i2 << 22 | (hw1 & 0x3ff) << 12 | (hw2 & 0x7ff) << 1, 25)
+        return ("bl" if hw2 & 0x4000 else "b.w"), at + 4 + off
+    if hw2 & 0xd000 == 0x8000 and (hw1 >> 6) & 0xf < 14:      # B<cond>.W T3
+        off = sx(s << 20 | j2 << 19 | j1 << 18 | ((hw1 & 0x3f) << 12) | (hw2 & 0x7ff) << 1, 21)
+        return "bcond.w", at + 4 + off
+    return None
+
+
+def scan(img, base, funcs, skip=()):
+    """one pass over the image: for each function in `funcs` ({entry: bytes the hook overwrites}), the branches that land on it (calls from elsewhere) or inside its
+    overwritten bytes (would break), and the words that hold its address (function pointers), except in the `skip` ranges (the window table). Instructions and data are
+    not told apart, so a hit can be data that looks like a branch: each hit is printed, to be read with objdump before --allow-external-refs."""
+    calls = {f: [] for f in funcs}; inside = {f: [] for f in funcs}; ptrs = {f: [] for f in funcs}
+    lo = min(funcs); hi = max(f + n for f, n in funcs.items())
+    want = {}
+    for f in funcs:
+        for v in (f | 1, (f | 1) - 0x20000000, f): want[v] = f
+    for off in range(0, len(img) - 3, 2):
+        at = base + off; hw1 = u16(img, off)
+        bt = branch_target(hw1, u16(img, off + 2) if insn_len(hw1) == 4 else None, at)
+        if bt and lo <= bt[1] < hi:
+            for f, n in funcs.items():
+                if bt[1] == f and not (f <= at < f + n): calls[f].append((at, bt[0]))
+                elif f < bt[1] < f + n and not (f <= at < f + n):
+                    tail = off >= 2 and insn_len(u16(img, off - 2)) == 4                     # could be the second half of a 32-bit instruction: not a branch then
+                    inside[f].append((at, bt[0] + (" ?" if tail else "")))
+        if off % 4 == 0:
+            w = u32(img, off)
+            if w in want and not any(a <= at < b for a, b in skip): ptrs[want[w]].append(at)
+    return calls, inside, ptrs
+
+
+# ---------------- the loader ----------------
+def run(*a):
+    r = subprocess.run(a, capture_output=True, text=True)
+    if r.returncode: sys.exit("FAILED: %s\n%s%s" % (" ".join(a[:3]), r.stdout, r.stderr))
+    return r.stdout
+
+
+def compile_loader(tk, work):
+    """fit3/fw/home.c -> (flat binary linked at the free flash, symbols)"""
+    o, elf, out = (os.path.join(work, n) for n in ("home.o", "home.elf", "home.bin"))
+    run("arm-none-eabi-gcc", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-Os", "-Wall", "-Werror", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-stack-protector",
+        "-fno-exceptions", "-fno-tree-loop-distribute-patterns", "-ffunction-sections", "-fdata-sections", "-I" + os.path.join(tk, "src", "watch"), "-c", SRC, "-o", o)
+    run("arm-none-eabi-ld", "--gc-sections", "-T", LDS, "-o", elf, o)
+    und = run("arm-none-eabi-nm", "-u", elf).strip()
+    if und: sys.exit("undefined symbols (libc/libgcc are not available): " + und.replace("\n", " "))
+    for ln in run("arm-none-eabi-size", "-A", elf).splitlines():
+        p = ln.split()
+        if len(p) >= 2 and p[0].startswith((".data", ".bss", ".noinit")) and int(p[1]): sys.exit("the loader must not have %s (%s bytes): keep state in the heap" % (p[0], p[1]))
+    run("arm-none-eabi-objcopy", "-O", "binary", elf, out)
+    syms = {l.split()[2]: int(l.split()[0], 16) & ~1 for l in run("arm-none-eabi-nm", elf).splitlines() if len(l.split()) == 3}
+    with open(out, "rb") as fh: blob = fh.read()
+    need = ["DW_TRAMP"] + ["%s_%s" % (p, f) for _, p, _ in WINDOWS for f in FNS]
+    miss = [n for n in need if n not in syms]
+    if miss: sys.exit("the loader lacks " + ", ".join(miss))
+    return blob, syms
+
+
+# ---------------- the package ----------------
+def plan(raw, bp, syms, windows, allow_ext):
+    """what to hook: [(window, fn name, entry, prologue bytes, wrapper, trampoline address)] and the notes to print. Raises Refused."""
+    base = bp.BASE
+    refs = {}
+    for w in range(bp.WINDOW_COUNT):
+        for _, off in bp.WINDOW_FNS:
+            f = bp._fn(u32(raw, bp.at(bp.WINDOW_TABLE + w * 0x30 + off))); refs[f] = refs.get(f, 0) + 1
+    hooks, notes = [], []
+    for gi, (win, prefix, what) in enumerate(WINDOWS):
+        if win not in windows: continue
+        rec = bp.WINDOW_TABLE + win * 0x30
+        for fi, (name, off) in enumerate(bp.WINDOW_FNS):
+            assert name == FNS[fi], "fit3-toolkit WINDOW_FNS changed order: %r" % (bp.WINDOW_FNS,)
+            f = bp._fn(u32(raw, bp.at(rec + off)))
+            label = "window %#04x (%s) %s" % (win, what, name)
+            if not f:
+                if name in MUST_HOOK: raise Refused("%s: no function in the record" % label)
+                notes.append("%s: none" % label); continue
+            if bytes(raw[bp.at(f):bp.at(f) + 2]) == BX_LR and name not in MUST_HOOK:
+                notes.append("%s %#x: already bx lr, left as is" % (label, f)); continue
+            if refs[f] > 1:
+                if name in MUST_HOOK: raise Refused("%s %#x is shared by %d window records" % (label, f, refs[f]))
+                notes.append("%s %#x: shared by %d windows, left stock (runs on our screen too: check it)" % (label, f, refs[f])); continue
+            pro = prologue(raw, base, f)
+            hooks.append(dict(window=win, name=name, label=label, entry=f, prologue=pro, wrapper=syms["%s_%s" % (prefix, name)],
+                              tramp=syms["DW_TRAMP"] + (gi * len(FNS) + fi) * TRAMP_BYTES))
+    if not hooks: raise Refused("nothing to hook")
+    calls, inside, ptrs = scan(raw, base, {h["entry"]: covered(h["prologue"]) for h in hooks}, skip=((bp.WINDOW_TABLE, bp.WINDOW_TABLE + bp.WINDOW_COUNT * 0x30),))
+    bad = []
+    for h in hooks:
+        f = h["entry"]
+        sure = [x for x in inside[f] if not x[1].endswith("?")]; maybe = [x for x in inside[f] if x[1].endswith("?")]
+        if sure: bad.append("%s %#x: branches into its first bytes from %s" % (h["label"], f, ", ".join("%#x (%s)" % x for x in sure)))
+        if maybe: notes.append("%s %#x: ignored, each is the second half of a 32-bit instruction there (check with objdump): %s" % (h["label"], f, ", ".join("%#x (%s)" % x for x in maybe)))
+        ext = ["%#x (%s)" % x for x in calls[f]] + ["%#x (pointer)" % a for a in ptrs[f]]
+        if ext:
+            (notes if allow_ext else bad).append("%s %#x: also referenced from %s" % (h["label"], f, ", ".join(ext)))
+    if bad:
+        hint = "(read them with objdump; --allow-external-refs accepts the references, never a branch into the first bytes)"
+        raise Refused("\n  ".join(["stopped:"] + bad + [hint]))
+    return hooks, notes
+
+
+def fill_trampolines(loader, loader_addr, hooks):
+    loader = bytearray(loader)
+    for h in hooks:
+        o = h["tramp"] - loader_addr
+        assert bytes(loader[o:o + 4]) == PLACEHOLDER and not any(loader[o + 4:o + TRAMP_BYTES]), "trampoline %#x is not the placeholder" % h["tramp"]
+        code = assemble(h["prologue"], h["tramp"], h["entry"])
+        assert len(code) <= TRAMP_BYTES, "trampoline of %#x too long (%d bytes)" % (h["entry"], len(code))
+        loader[o:o + len(code)] = code
+    return bytes(loader)
+
+
+def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze):
+    import fwd, build_package as bp
+    work = tempfile.mkdtemp(prefix="dw_fw_")
+    loader, syms = compile_loader(tk, work)
+    p = fwd.Package.load(stock); raw = bytearray(bp.check_stock(p)); orig = bytes(raw)
+    try:
+        hooks, notes = plan(orig, bp, syms, windows, allow_ext)
+    except Refused as e:
+        sys.exit("refused: %s" % e)
+    lend = bp.FREE_START + len(loader)
+    if lend > bp.FREE_END: sys.exit("the loader (%d bytes) does not fit the free flash (%d bytes)" % (len(loader), bp.FREE_END - bp.FREE_START))
+    if any(orig[bp.at(bp.FREE_START):bp.at(lend)]): sys.exit("the free flash %#x..%#x is not empty: not a stock image?" % (bp.FREE_START, lend))
+    print("loader: %d bytes at %#x..%#x (%d of %d bytes of free flash)" % (len(loader), bp.FREE_START, lend, len(loader), bp.FREE_END - bp.FREE_START))
+    for h in hooks:
+        print("  %-42s %#x -> b.w %#x; prologue %s -> trampoline %#x" % (h["label"], h["entry"], h["wrapper"], " ".join("%s:%s" % (k, r.hex()) for k, _, r, _ in h["prologue"]), h["tramp"]))
+    for n in notes: print("  note: " + n)
+    if analyze: print("analysis only: nothing written"); return
+    loader = fill_trampolines(loader, bp.FREE_START, hooks)
+    raw[bp.at(bp.FREE_START):bp.at(lend)] = loader
+    for h in hooks: raw[bp.at(h["entry"]):bp.at(h["entry"]) + 4] = encode_b(h["entry"], h["wrapper"])
+    for vma, old, new in bp.SPP_PATCHES:
+        if orig[bp.at(vma):bp.at(vma) + len(old)] != old: sys.exit("Bluetooth patch site %#x does not hold %s: already patched?" % (vma, old.hex()))
+        if bluetooth_patches: raw[bp.at(vma):bp.at(vma) + len(new)] = new
+    p.set_raw(fwd.MAIN, fwd.fix_main_crc(bytes(raw)))
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    p.save(out)
+    print("Bluetooth patches: %s" % ("applied (anyone in range can connect: rebuild with --no-bluetooth-patches when you are done)" if bluetooth_patches else "none"))
+    r = subprocess.run([sys.executable, "-I", os.path.join(tk, "src", "firmware", "validate_fwd.py"), out], capture_output=True, text=True)
+    print(r.stdout.rstrip())
+    if r.returncode: sys.exit("validate_fwd.py FAILED:\n" + r.stdout + r.stderr)
+    print("wrote", out, os.path.getsize(out), "bytes")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("stock", nargs="?", help="your stock package R390XXU0AZA3 (stock-aza3.bin)")
+    ap.add_argument("out", nargs="?", help="the package to write")
+    ap.add_argument("--toolkit", help="fit3-toolkit checkout (default $FIT3_TOOLKIT or ~/src/fit3-toolkit)")
+    ap.add_argument("--loader-only", action="store_true", help="compile the loader and print its symbols; no stock package needed")
+    ap.add_argument("--analyze", action="store_true", help="run every check and print the plan; write nothing")
+    ap.add_argument("--no-menu", action="store_true", help="keep the stock app list (only the watch face is replaced)")
+    ap.add_argument("--no-bluetooth-patches", action="store_true", help="leave the stock Bluetooth behaviour (the final package)")
+    ap.add_argument("--allow-external-refs", action="store_true", help="hook functions that other code also references (read them first)")
+    a = ap.parse_args()
+    tk = toolkit(a.toolkit)
+    if a.loader_only:
+        blob, syms = compile_loader(tk, tempfile.mkdtemp(prefix="dw_fw_"))
+        print("loader: %d bytes" % len(blob))
+        for n in ["DW_TRAMP"] + ["%s_%s" % (p, f) for _, p, _ in WINDOWS for f in FNS]: print("  %-14s %#x" % (n, syms[n]))
+        return
+    if not a.stock or not (a.out or a.analyze): ap.error("stock and out are required (or --analyze, or --loader-only)")
+    build(a.stock, a.out, tk, {0x02} | (set() if a.no_menu else {0x07}), not a.no_bluetooth_patches, a.allow_external_refs, a.analyze)
+
+
+if __name__ == "__main__":
+    main()

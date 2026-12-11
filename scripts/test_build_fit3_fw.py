@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests of scripts/build_fit3_fw.py that need no stock firmware: Thumb-2 decoding, prologue relocation, trampolines, the reference scan and the plan on a synthetic image,
+and the loader build (needs arm-none-eabi-gcc and a fit3-toolkit checkout: $FIT3_TOOLKIT or ~/src/fit3-toolkit).
+
+    python3 -I scripts/test_build_fit3_fw.py -v"""
+import os, random, struct, sys, tempfile, types, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build_fit3_fw as fw
+
+TK = os.path.expanduser(os.environ.get("FIT3_TOOLKIT") or "~/src/fit3-toolkit")
+HAVE_TK = os.path.isfile(os.path.join(TK, "src", "firmware", "build_package.py"))
+if HAVE_TK: fw.toolkit(TK)
+BASE = 0x2c080000
+h16 = lambda *hws: struct.pack("<%dH" % len(hws), *hws)
+
+
+def exec_branch(img_bytes, at):
+    """the target of the 32-bit branch at `at` (relative to the bytes given)"""
+    hw1, hw2 = struct.unpack_from("<HH", img_bytes, 0)
+    return fw.branch_target(hw1, hw2, at)
+
+
+class Branches(unittest.TestCase):
+    def test_bw_round_trip(self):
+        rnd = random.Random(1)
+        for _ in range(2000):
+            src = 0x2c080000 + 2 * rnd.randrange(0x200000); dst = 0x2c080000 + 2 * rnd.randrange(0x200000)
+            self.assertEqual(exec_branch(fw.encode_b(src, dst), src), ("b.w", dst))
+
+    @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
+    def test_same_encoding_as_toolkit_and_bl(self):
+        import build_package as bp
+        rnd = random.Random(2)
+        for _ in range(500):
+            src = 0x2c080000 + 2 * rnd.randrange(0x200000); dst = 0x2c080000 + 2 * rnd.randrange(0x200000)
+            self.assertEqual(fw.encode_b(src, dst), bp.encode_b(src, dst))
+            self.assertEqual(exec_branch(bp.encode_bl(src, dst), src), ("bl", dst))
+
+    def test_16_bit_branches(self):
+        self.assertEqual(fw.branch_target(0xe7fe, None, 0x1000), ("b", 0x1000))            # b .
+        self.assertEqual(fw.branch_target(0xd001, None, 0x1000), ("bcond", 0x1006))        # beq +2
+        self.assertEqual(fw.branch_target(0xb148, None, 0x2c3a0886), ("cbz", 0x2c3a089c))  # from the loader's disassembly
+        self.assertIsNone(fw.branch_target(0xb510, None, 0x1000))                          # push
+
+
+class Prologues(unittest.TestCase):
+    def pro(self, *hws): return b"".join(x[2] for x in fw.prologue(h16(*hws, 0xbf00, 0xbf00), 0x1000, 0x1000))
+
+    def test_moved_call_and_literal(self):
+        """the stock watch face post-enter (push; bl) and the app list destroy (push; ldr r4, [pc, #24]) of R390XXU0AZA3, moved to a trampoline and checked"""
+        base, entry, tramp = 0x2c1dc000, 0x2c1dc37c, 0x2c3a0e70
+        img = bytearray(0x400)
+        img[entry - base:entry - base + 6] = h16(0xb508, 0xf0e1, 0xf873)
+        pro = fw.prologue(img, base, entry)
+        self.assertEqual([k for k, *_ in pro], ["copy", "bl"]); self.assertEqual(pro[1][3], 0x2c2bd468)
+        t = fw.assemble(pro, tramp, entry)
+        self.assertEqual(t[:2], h16(0xb508))
+        self.assertEqual(exec_branch(t[2:6], tramp + 2), ("bl", 0x2c2bd468))
+        self.assertEqual(exec_branch(t[6:10], tramp + 6), ("b.w", entry + 6))
+        entry = 0x2c1dc0c0; lit = ((entry + 2 + 4) & ~3) + 24
+        img[entry - base:entry - base + 4] = h16(0xb510, 0x4c06); struct.pack_into("<I", img, lit - base, 0x20117abc)
+        pro = fw.prologue(img, base, entry)
+        self.assertEqual(pro[1][0], "ldr"); self.assertEqual(pro[1][3], (4, 0x20117abc))
+        t = fw.assemble(pro, tramp, entry)
+        hw1, hw2 = struct.unpack_from("<HH", t, 2)
+        self.assertEqual((hw1, hw2 >> 12), (0xf8df, 4))                                        # ldr.w r4, [pc, #imm]
+        self.assertEqual(struct.unpack_from("<I", t, ((tramp + 2 + 4) & ~3) + (hw2 & 0xfff) - tramp)[0], 0x20117abc)
+        self.assertEqual(exec_branch(t[6:10], tramp + 6), ("b.w", entry + 4))
+        self.assertLessEqual(len(t), fw.TRAMP_BYTES)
+
+    def test_accepted(self):
+        self.assertEqual(self.pro(0xb510, 0x4604), h16(0xb510, 0x4604))                    # push {r4, lr}; mov r4, r0
+        self.assertEqual(self.pro(0xb5f0, 0xb085), h16(0xb5f0, 0xb085))                    # push; sub sp, #20
+        self.assertEqual(self.pro(0xe92d, 0x41f0), h16(0xe92d, 0x41f0))                    # push.w
+        self.assertEqual(self.pro(0xb570, 0xf8d0, 0x4010), h16(0xb570, 0xf8d0, 0x4010))    # push; ldr.w r4, [r0, #16]: 6 bytes
+        self.assertEqual(self.pro(0xb500, 0xf2ad, 0x5d04), h16(0xb500, 0xf2ad, 0x5d04))    # push; subw sp, sp, #0x504
+
+    def test_refused(self):
+        for hws in ((0xb510, 0xa001),          # adr r0, ...
+                    (0xb510, 0xe000),          # b
+                    (0xb510, 0xb108),          # cbz
+                    (0xb510, 0xbf08),          # it eq
+                    (0xb510, 0x4778),          # bx pc
+                    (0xb510, 0x46f8),          # mov r8, pc
+                    (0xf000, 0xb800),          # b.w
+                    (0xb510, 0xf8df, 0x4010),  # ldr.w r4, [pc, #16]
+                    (0xb510, 0xf04f, 0x0f00)): # mov.w pc, #0
+            with self.assertRaises(fw.Refused, msg=" ".join("%04x" % h for h in hws)): self.pro(*hws)
+
+
+class Trampolines(unittest.TestCase):
+    def test_fill(self):
+        loader_addr, tramp = 0x2c3a0524, 0x2c3a0e70
+        loader = bytearray(0x1000)
+        T = fw.TRAMP_BYTES
+        for i in range(10): loader[tramp - loader_addr + T * i:tramp - loader_addr + T * i + 4] = fw.PLACEHOLDER
+        img = h16(0xb570, 0xf8d0, 0x4010) + h16(0xe92d, 0x41f0)
+        hooks = [dict(entry=0x2c1dc250, prologue=fw.prologue(img, 0x2c1dc250, 0x2c1dc250), tramp=tramp + T),
+                 dict(entry=0x2c210898, prologue=fw.prologue(img[6:], 0x2c210898, 0x2c210898), tramp=tramp + 5 * T)]
+        out = fw.fill_trampolines(bytes(loader), loader_addr, hooks)
+        for h, raw in zip(hooks, (img[:6], img[6:])):
+            o = h["tramp"] - loader_addr; n = len(raw)
+            self.assertEqual(out[o:o + n], raw)
+            self.assertEqual(exec_branch(out[o + n:o + n + 4], h["tramp"] + n), ("b.w", h["entry"] + n))
+        self.assertEqual(out[tramp - loader_addr:tramp - loader_addr + 4], fw.PLACEHOLDER)   # untouched slot
+        with self.assertRaises(AssertionError): fw.fill_trampolines(out, loader_addr, hooks[:1])   # never twice
+
+
+def synthetic():
+    """a small image with a window table of 166 records, and windows 0x02 and 0x07 with five functions each"""
+    table = BASE + 0x1000; size = 0x1000 + 166 * 0x30 + 0x2000
+    img = bytearray(size)
+    code = BASE + 0x1000 + 166 * 0x30 + 0x100
+    funcs = {}
+    for w in (0x02, 0x07):
+        for k, off in ((0, 0x1c), (1, 0x20), (2, 0x24), (3, 0x28), (4, 0x2c)):
+            f = code; code += 0x40
+            img[f - BASE:f - BASE + 8] = h16(0xb510, 0x4604, 0xbd10, 0xbf00)                # push {r4, lr}; mov r4, r0; pop {r4, pc}
+            struct.pack_into("<I", img, table + w * 0x30 + off - BASE, (f | 1) - 0x20000000)  # the 0x0c.. alias, as the stock table stores it
+            funcs[(w, k)] = f
+    bp = types.SimpleNamespace(BASE=BASE, at=lambda v: v - BASE, WINDOW_TABLE=table, WINDOW_COUNT=166,
+                               WINDOW_FNS=(("create", 0x1c), ("post", 0x20), ("event", 0x24), ("x28", 0x28), ("destroy", 0x2c)),
+                               _fn=lambda v: (v & 0x00ffffff) + 0x2c000000 & ~1 if v else 0)
+    syms = {"DW_TRAMP": 0x2c3a0e70}
+    for p in ("home", "menu"):
+        for i, n in enumerate(fw.FNS): syms["%s_%s" % (p, n)] = 0x2c3a0600 + 0x40 * i + (0x200 if p == "menu" else 0)
+    return img, bp, syms, funcs, code
+
+
+class Plan(unittest.TestCase):
+    def test_clean_image(self):
+        img, bp, syms, funcs, _ = synthetic()
+        hooks, notes = fw.plan(bytes(img), bp, syms, {0x02, 0x07}, False)
+        self.assertEqual(len(hooks), 10); self.assertEqual(notes, [])
+        h = {(x["window"], x["name"]): x for x in hooks}
+        self.assertEqual(h[(0x02, "event")]["entry"], funcs[(0x02, 2)])
+        self.assertEqual(h[(0x07, "destroy")]["tramp"], 0x2c3a0e70 + 9 * fw.TRAMP_BYTES)
+        self.assertEqual(h[(0x02, "create")]["wrapper"], syms["home_create"])
+
+    def test_only_home(self):
+        img, bp, syms, _, _ = synthetic()
+        hooks, _ = fw.plan(bytes(img), bp, syms, {0x02}, False)
+        self.assertEqual({x["window"] for x in hooks}, {0x02})
+
+    def test_external_call_and_pointer(self):
+        img, bp, syms, funcs, free = synthetic()
+        site = free; img[site - BASE:site - BASE + 4] = fw.encode_b(site, funcs[(0x02, 0)])   # a b.w (as good as a call) to the watch face create
+        struct.pack_into("<I", img, free + 8 - BASE, funcs[(0x07, 2)] | 1)                     # a pointer to the app list event
+        with self.assertRaises(fw.Refused) as cm: fw.plan(bytes(img), bp, syms, {0x02, 0x07}, False)
+        self.assertIn("%#x (b.w)" % site, str(cm.exception)); self.assertIn("%#x (pointer)" % (free + 8), str(cm.exception))
+        hooks, notes = fw.plan(bytes(img), bp, syms, {0x02, 0x07}, True)
+        self.assertEqual(len(hooks), 10); self.assertEqual(len(notes), 2)
+
+    def test_branch_into_prologue_is_never_accepted(self):
+        img, bp, syms, funcs, free = synthetic()
+        img[free - BASE:free - BASE + 4] = fw.encode_b(free, funcs[(0x02, 2)] + 2)
+        for allow in (False, True):
+            with self.assertRaises(fw.Refused): fw.plan(bytes(img), bp, syms, {0x02}, allow)
+
+    def test_second_half_of_a_32_bit_instruction_is_only_noted(self):
+        """R390XXU0AZA3 0x2c1dc376: b.w f72c b913 just before the watch face post-enter; its second half reads as a cbz into that function"""
+        img, bp, syms, funcs, free = synthetic()
+        f = funcs[(0x02, 1)]
+        img[f - 4 - BASE:f - BASE] = h16(0xf72c, 0xb100 | (((f + 2) - (f - 2 + 4)) >> 1) << 3)   # cbz r0 to f + 2, preceded by a 32-bit first half
+        hooks, notes = fw.plan(bytes(img), bp, syms, {0x02}, False)
+        self.assertEqual(len(hooks), 5); self.assertTrue(any("second half" in n for n in notes))
+
+    def test_shared_function(self):
+        img, bp, syms, funcs, _ = synthetic()
+        struct.pack_into("<I", img, bp.WINDOW_TABLE + 0x30 * 0x50 + 0x2c - BASE, funcs[(0x02, 4)] | 1)   # another window uses the watch face destroy
+        hooks, notes = fw.plan(bytes(img), bp, syms, {0x02}, False)
+        self.assertNotIn("destroy", {x["name"] for x in hooks}); self.assertTrue(any("shared" in n for n in notes))
+        struct.pack_into("<I", img, bp.WINDOW_TABLE + 0x30 * 0x50 + 0x1c - BASE, funcs[(0x02, 0)] | 1)   # ... and its create: refused
+        with self.assertRaises(fw.Refused): fw.plan(bytes(img), bp, syms, {0x02}, False)
+
+    def test_bad_prologue(self):
+        img, bp, syms, funcs, _ = synthetic()
+        img[funcs[(0x07, 0)] - BASE:funcs[(0x07, 0)] - BASE + 4] = h16(0xb510, 0xa001)            # adr
+        with self.assertRaises(fw.Refused): fw.plan(bytes(img), bp, syms, {0x02, 0x07}, False)
+
+
+@unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
+class Loader(unittest.TestCase):
+    def test_build(self):
+        blob, syms = fw.compile_loader(TK, tempfile.mkdtemp(prefix="dw_fw_test_"))
+        self.assertLess(len(blob), 0xF3FC)
+        self.assertEqual(syms["home_create"], 0x2c3a0524)                                    # first in the image
+        t = syms["DW_TRAMP"] - 0x2c3a0524
+        self.assertEqual(t % 4, 0)
+        T = fw.TRAMP_BYTES
+        for i in range(10):
+            self.assertEqual(blob[t + T * i:t + T * i + 4], fw.PLACEHOLDER)
+            self.assertFalse(any(blob[t + T * i + 4:t + T * (i + 1)]))
+
+
+if __name__ == "__main__":
+    unittest.main()

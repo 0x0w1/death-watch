@@ -11,6 +11,7 @@ AMOLED 검정 화면에 고대비 픽셀 폰트가 타자기처럼 한 글자씩
 | --- | --- | --- |
 | 갤럭시 워치4 이후, Wear OS 4 이상 (API 33+) | `app/`: ADB로 기본 홈 런처를 교체 | 홈 화면 전체, 비프음과 15ms 진동, 심박, 알림 |
 | 갤럭시 핏3 (SM-R390, 펌웨어 R390XXU0AZA3) | `fit3/`: 비공식 [fit3-toolkit](https://github.com/yksen/fit3-toolkit) Hub에서 도는 `.f3x` 네이티브 앱 | Hub에서 연 동안 전체 화면, 진동(80ms 패턴), 알림. 홈 교체·소리·심박은 안 됩니다. 자세한 내용은 [fit3/README.md](fit3/README.md) |
+| 갤럭시 핏3 펌웨어 모드 (실험, 실기기 미검증) | `fit3/fw/`: 순정 펌웨어를 패치해 시계 화면과 앱 목록을 교체 | 부팅 첫 화면이 VOX 터미널, 앱 목록은 RITES 메뉴. 순정 화면으로 되돌리는 스위치와 세이프 모드 포함. 자세한 내용은 [fit3/fw/README.md](fit3/fw/README.md) |
 
 ## 구조
 
@@ -33,10 +34,12 @@ death-watch/
 │        ├─ components/VoxStatusBar.kt    PWR / HR / LNK 상태바
 │        └─ screen/                       TerminalScreen(+ViewModel), RitesScreen(앱 목록)
 ├─ fit3/                                  갤럭시 핏3용 .f3x 앱 (vox.c, icon.png, README)
+│  └─ fw/                                 펌웨어 모드: 시계 화면·앱 목록 교체 로더 (home.c, home.ld, README)
 ├─ watchface/                             (선택) 같은 스타일의 Watch Face Format 워치페이스
 ├─ scripts/deploy_launcher.sh             빌드 → 설치 → 기본 홈 지정 → 권한 부여
 ├─ scripts/restore_stock.sh               순정 홈으로 즉시 복구
 ├─ scripts/build_fit3.sh                  핏3 앱을 .f3x로 빌드 (FIT3_TOOLKIT 필요)
+├─ scripts/build_fit3_fw.py               핏3 순정 펌웨어 패키지를 패치 (make fit3-fw, 테스트: make fit3-fw-test)
 └─ third_party/Galmuri-OFL.txt            폰트 라이선스
 ```
 
