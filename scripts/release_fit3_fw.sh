@@ -52,16 +52,25 @@ folder_path="$folder_root/$tag"
 
 # 2. Drive access first, so a build does not end in an auth error.
 drive_token() { gcloud auth print-access-token --account="$account" 2>/dev/null; }
+# curl for the Drive API: prints the body of a 2xx answer. gcloud's OAuth client shares a per-minute request quota, so a 403 about a rate limit or quota, a 429,
+# a 5xx or a failed connection is retried with a growing pause; any other answer stops with its message.
+dcurl() {
+  local attempt code tmp
+  tmp=$(mktemp)
+  for attempt in 1 2 3 4 5 6; do
+    code=$(curl -sS -o "$tmp" -w '%{http_code}' "$@") || code=000
+    if [[ "$code" == 2?? ]]; then cat "$tmp"; rm -f "$tmp"; return 0; fi
+    if [[ "$code" == 429 || "$code" == 5?? || "$code" == 000 ]] || { [[ "$code" == 403 ]] && grep -qiE 'ratelimit|quota' "$tmp"; }; then
+      sleep $((attempt * attempt)); continue
+    fi
+    break
+  done
+  echo "release_fit3_fw: Drive API HTTP $code: $(head -c 300 "$tmp" | tr -d '\n')" >&2; rm -f "$tmp"; return 1
+}
 if ((upload)); then
   command -v gcloud >/dev/null || fail "gcloud is not installed (brew install --cask google-cloud-sdk)"
   token=$(drive_token) || fail "sign in: gcloud auth login $account --enable-gdrive-access"
-  who=""
-  for attempt in 1 2 3; do                                         # retry: a transient empty or 403 answer happens
-    who=$(curl -fsS --retry 2 -H "Authorization: Bearer $token" \
-      "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)" 2>/dev/null | json user.emailAddress 2>/dev/null) || true
-    [[ -n "$who" ]] && break
-    sleep $((attempt * 2)); token=$(drive_token) || true
-  done
+  who=$(dcurl -H "Authorization: Bearer $token" "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)" | json user.emailAddress) || who=""
   [[ -n "$who" ]] || fail "no Drive access for $account; run: gcloud auth login $account --enable-gdrive-access"
   [[ "$who" == "$account" ]] || fail "Drive token belongs to $who, not $account"
 fi
@@ -99,7 +108,7 @@ lookup_child() {                                                   # Drive allow
   local parent=$1 name=$2 mime=$3 q result
   q="$(q_quote "$parent") in parents and name=$(q_quote "$name") and trashed=false"
   [[ -z "$mime" ]] || q="$q and mimeType=$(q_quote "$mime")"
-  result=$(curl -fsS --retry 2 -G -H "Authorization: Bearer $token" \
+  result=$(dcurl -G -H "Authorization: Bearer $token" \
     --data-urlencode "q=$q" --data-urlencode 'fields=nextPageToken,files(id,md5Checksum,webViewLink)' \
     'https://www.googleapis.com/drive/v3/files') || return 1
   python3 -I -c 'import json,sys
@@ -116,7 +125,7 @@ ensure_folder() {
     if [[ -n "$entry" ]]; then
       id=$(json id <<<"$entry")
     else
-      id=$(curl -fsS -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+      id=$(dcurl -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
         -d "$(python3 -I -c 'import json,sys; print(json.dumps(dict(name=sys.argv[1], mimeType="application/vnd.google-apps.folder", parents=[sys.argv[2]])))' "$part" "$parent")" \
         "https://www.googleapis.com/drive/v3/files?fields=id" | json id) || return 1
       entry=$(lookup_child "$parent" "$part" application/vnd.google-apps.folder) || fail "ambiguous new Drive folder $part"
@@ -138,13 +147,14 @@ upload_file() {
     return
   fi
   meta=$(python3 -I -c 'import json,sys; print(json.dumps(dict(name=sys.argv[1], parents=[sys.argv[2]])))' "$(basename "$file")" "$folder")
-  location=$(curl -fsS -D - -o /dev/null -X POST \
+  local hdr; hdr=$(mktemp)
+  dcurl -D "$hdr" -X POST \
     -H "Authorization: Bearer $token" -H "Content-Type: application/json; charset=UTF-8" \
     -H "X-Upload-Content-Type: $mime" -d "$meta" \
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink,md5Checksum,parents" \
-    | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink,md5Checksum,parents" >/dev/null || fail "Drive refused to start an upload for $file"
+  location=$(awk 'tolower($1)=="location:"{print $2}' "$hdr" | tr -d '\r'); rm -f "$hdr"
   [[ -n "$location" ]] || fail "Drive did not start an upload for $file"
-  result=$(curl -fsS -X PUT -H "Authorization: Bearer $token" -H "Content-Type: $mime" --data-binary @"$file" "$location")
+  result=$(dcurl -X PUT -H "Authorization: Bearer $token" -H "Content-Type: $mime" --data-binary @"$file" "$location") || fail "upload of $file failed"
   [[ "$(json parents.0 <<<"$result")" == "$folder" ]] || fail "upload destination mismatch: $file"
   [[ "$(json md5Checksum <<<"$result")" == "$expected" ]] || fail "checksum mismatch after uploading $file"
   json webViewLink <<<"$result"
