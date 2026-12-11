@@ -2,8 +2,9 @@
 # 워치가 여러 대 연결돼 있으면 ANDROID_SERIAL=<시리얼> 을 앞에 붙인다.
 SDK ?= $(HOME)/Library/Android/sdk
 AVD ?= cogitator-wear
+FIT3_TOOLKIT ?= $(HOME)/src/fit3-toolkit
 
-.PHONY: build deploy kiosk restore watchface emulator
+.PHONY: build deploy kiosk restore watchface emulator fit3
 
 build:      ## APK 빌드 (런처 + 앰비언트 워치페이스)
 	./gradlew assembleDebug
@@ -23,3 +24,6 @@ watchface:  ## (선택) 앰비언트용 워치페이스 설치
 
 emulator:   ## Wear OS 6 큰 원형 에뮬레이터
 	$(SDK)/emulator/emulator -avd $(AVD) -no-snapshot-save -no-audio &
+
+fit3:       ## 갤럭시 핏3 .f3x 앱 빌드 (FIT3_TOOLKIT 경로 필요)
+	FIT3_TOOLKIT=$(FIT3_TOOLKIT) scripts/build_fit3.sh
