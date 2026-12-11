@@ -180,6 +180,52 @@ class Plan(unittest.TestCase):
         with self.assertRaises(fw.Refused): fw.plan(bytes(img), bp, syms, {0x02, 0x07}, False)
 
 
+def fake_package(paths):
+    """a fwd.Package with one tiny component per path, saved and loaded again (the real container format)"""
+    import fwd, io, zipfile
+    p = fwd.Package(); p.head = bytearray(92); struct.pack_into("<I", p.head, 0, 0x7e5a5a60); p.head = bytes(p.head)
+    ph = bytearray(80); struct.pack_into("<I", ph, 0, 0x7e5a5a5a); ph[70] = len(paths); p.pkt_head = bytes(ph)
+    for i, path in enumerate(paths):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z: z.writestr(path.rsplit("/", 1)[1], path.encode() * 3)
+        e = bytearray(128); struct.pack_into("<H", e, 0, 0 if path.endswith(".res") else 1); e[12:12 + len(path)] = path.encode()
+        p.entries.append(e); p.zips.append(b.getvalue()); p.crcs.append(fwd.p32(fwd.crc32(path.encode() * 3))); p.index[path] = i
+    p.head = bytearray(p.head); struct.pack_into("<I", p.head, 84, 92); p.head = bytes(p.head)
+    f = tempfile.NamedTemporaryFile(suffix=".bin", delete=False); f.write(p.to_bytes()); f.close()
+    return fwd.Package.load(f.name)
+
+
+@unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
+class Languages(unittest.TestCase):
+    PATHS = ["/user/ota/app/best1502x_b319_user.bin", "/nand/system/font/language_zh_rCN.res", "/nand/system/font/language_en.res",
+             "/nand/system/font/language_en_rUS.res", "/nand/system/font/language_ko.res", "/nand/system/font/language_ja.res",
+             "/nand/system/font/language_es_rES.res", "/user/ota/tp/tp_firmware_stx.bin", "/nand/system/version/version.ini"]
+
+    def test_keeps_en_and_ko_with_their_variants(self):
+        import fwd
+        p = fake_package(self.PATHS)
+        dropped = fw.strip_languages(p, {"en", "ko"})
+        self.assertEqual(sorted(d.rsplit("/", 1)[1] for d in dropped), ["language_es_rES.res", "language_ja.res", "language_zh_rCN.res"])
+        keep = [x for x in self.PATHS if "zh" not in x and "ja" not in x and "es_r" not in x]
+        self.assertEqual(p.paths(), keep)
+        f = tempfile.NamedTemporaryFile(suffix=".bin", delete=False); f.write(p.to_bytes()); f.close()
+        q = fwd.Package.load(f.name)                                              # count, offsets and every CRC agree
+        self.assertEqual(q.paths(), keep)
+        for path in keep: self.assertEqual(q.raw(path), path.encode() * 3)
+
+    def test_en_is_required_and_codes_must_exist(self):
+        p = fake_package(self.PATHS)
+        with self.assertRaises(fw.Refused): fw.strip_languages(p, {"ko"})
+        with self.assertRaises(fw.Refused): fw.strip_languages(p, {"en", "xx"})
+        self.assertEqual(len(p.paths()), len(self.PATHS))                       # nothing changed when refused
+
+    def test_parse(self):
+        self.assertEqual(fw.parse_languages("en, KO"), {"en", "ko"})
+        self.assertIsNone(fw.parse_languages("all"))
+        for bad in ("", "en,k0", "english"):
+            with self.assertRaises(fw.Refused): fw.parse_languages(bad)
+
+
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
 class Loader(unittest.TestCase):
     def test_build(self):

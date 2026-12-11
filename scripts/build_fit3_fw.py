@@ -6,7 +6,8 @@
     FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin --analyze                          # what would be patched, and every check, without writing anything
     FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin build/fit3/deathwatch-fw.bin       # the package (then flash it with the toolkit's f3_flash.py)
 
-Options: --no-menu (keep the stock app list), --no-bluetooth-patches (the final package: nobody in range can connect, and you cannot flash again from a PC without a reset),
+Options: --no-menu (keep the stock app list), --languages en,ko (the default: keep only these language packs, about 14 MB of the 18 MB package are the other 64; `all` keeps
+every pack; a missing pack makes the watch fall back to English), --no-bluetooth-patches (the final package: nobody in range can connect, and you cannot flash again from a PC without a reset),
 --allow-external-refs (hook a function that other code also calls; refused by default).
 
 What it changes in the main image (every old byte is checked first; nothing is written when something is not as expected):
@@ -16,9 +17,10 @@ What it changes in the main image (every old byte is checked first; nothing is w
      its constant in the trampoline) followed by a b.w back, so the stock function still runs when the wrapper calls it
      (FACE: STOCK, MENU: STOCK, safe mode). A prologue that is not position independent, a branch into the overwritten bytes, a function shared with another window, or another
      reference to a hooked function stops the build.
-  3. the toolkit's two Bluetooth patches (unless --no-bluetooth-patches), the image CRC and every checksum of the package (fit3-toolkit fwd.py); the result is run through validate_fwd.py.
+  3. the language packs not chosen with --languages are left out of the package
+  4. the toolkit's two Bluetooth patches (unless --no-bluetooth-patches), the image CRC and every checksum of the package (fit3-toolkit fwd.py); the result is run through validate_fwd.py.
 The toolkit (https://github.com/yksen/fit3-toolkit) is used as a library: fwd.py, build_package.py (addresses, Bluetooth patches, b.w encoding) and ui.h. Addresses: R390XXU0AZA3 only."""
-import argparse, os, struct, subprocess, sys, tempfile
+import argparse, os, re, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "fit3", "fw", "home.c")
@@ -271,7 +273,38 @@ def fill_trampolines(loader, loader_addr, hooks):
     return bytes(loader)
 
 
-def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze):
+LANG_RE = re.compile(r"^/nand/system/font/language_([a-z]{2,3})(?:_r[A-Z]{2})?\.res$")
+DEFAULT_LANGUAGES = "en,ko"
+
+
+def strip_languages(p, keep):
+    """drop the language packs (/nand/system/font/language_*.res) whose language code is not in `keep` (a set such as {"en", "ko"}; every regional variant of a code is kept,
+    language_en_rUS with en). The stock firmware falls back to language_en.res when the chosen pack is missing (0x2c211c3c: 'set language %d failed, use default!'), so en
+    must stay. Returns the dropped paths."""
+    if "en" not in keep: raise Refused("--languages must keep en: the firmware falls back to language_en.res when a pack is missing")
+    drop = [path for path in p.paths() if LANG_RE.match(path) and LANG_RE.match(path).group(1) not in keep]
+    have = {LANG_RE.match(path).group(1) for path in p.paths() if LANG_RE.match(path)}
+    if keep - have: raise Refused("no language pack for: %s" % ", ".join(sorted(keep - have)))
+    if not drop: return []
+    gone = {p.index[path] for path in drop}
+    rest = [i for i in range(len(p.entries)) if i not in gone]
+    p.entries, p.zips, p.crcs = [p.entries[i] for i in rest], [p.zips[i] for i in rest], [p.crcs[i] for i in rest]
+    p.index = {bytes(e[12:128]).split(b"\0")[0].decode(): i for i, e in enumerate(p.entries)}
+    head = bytearray(p.pkt_head); assert head[70] == len(p.entries) + len(drop) and head[71] == 0, "packet component count not at byte 70"
+    head[70] = len(p.entries); p.pkt_head = bytes(head)
+    return drop
+
+
+def parse_languages(spec):
+    """'en,ko' -> {'en', 'ko'}; 'all' -> None (keep every pack)"""
+    if spec.strip().lower() == "all": return None
+    codes = {c.strip().lower() for c in spec.split(",") if c.strip()}
+    bad = [c for c in codes if not re.fullmatch(r"[a-z]{2,3}", c)]
+    if bad or not codes: raise Refused("--languages: comma-separated language codes such as en,ko, or all (bad: %s)" % ", ".join(bad or [spec]))
+    return codes
+
+
+def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None):
     import fwd, build_package as bp
     work = tempfile.mkdtemp(prefix="dw_fw_")
     loader, syms = compile_loader(tk, work)
@@ -287,6 +320,13 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze):
     for h in hooks:
         print("  %-42s %#x -> b.w %#x; prologue %s -> trampoline %#x" % (h["label"], h["entry"], h["wrapper"], " ".join("%s:%s" % (k, r.hex()) for k, _, r, _ in h["prologue"]), h["tramp"]))
     for n in notes: print("  note: " + n)
+    before = sum(len(z) for z in p.zips)
+    try:
+        dropped = strip_languages(p, languages) if languages is not None else []
+    except Refused as e:
+        sys.exit("refused: %s" % e)
+    kept = sorted(path.rsplit("/", 1)[1] for path in p.paths() if LANG_RE.match(path))
+    print("language packs: %d kept (%s), %d dropped, %d -> %d bytes of components" % (len(kept), ", ".join(kept), len(dropped), before, sum(len(z) for z in p.zips)))
     if analyze: print("analysis only: nothing written"); return
     loader = fill_trampolines(loader, bp.FREE_START, hooks)
     raw[bp.at(bp.FREE_START):bp.at(lend)] = loader
@@ -313,6 +353,7 @@ def main():
     ap.add_argument("--analyze", action="store_true", help="run every check and print the plan; write nothing")
     ap.add_argument("--no-menu", action="store_true", help="keep the stock app list (only the watch face is replaced)")
     ap.add_argument("--no-bluetooth-patches", action="store_true", help="leave the stock Bluetooth behaviour (the final package)")
+    ap.add_argument("--languages", default=DEFAULT_LANGUAGES, help="language packs to keep, comma-separated codes with all their regional variants (default %(default)s; en is required), or all")
     ap.add_argument("--allow-external-refs", action="store_true", help="hook functions that other code also references (read them first)")
     a = ap.parse_args()
     tk = toolkit(a.toolkit)
@@ -322,7 +363,11 @@ def main():
         for n in ["DW_TRAMP"] + ["%s_%s" % (p, f) for _, p, _ in WINDOWS for f in FNS]: print("  %-14s %#x" % (n, syms[n]))
         return
     if not a.stock or not (a.out or a.analyze): ap.error("stock and out are required (or --analyze, or --loader-only)")
-    build(a.stock, a.out, tk, {0x02} | (set() if a.no_menu else {0x07}), not a.no_bluetooth_patches, a.allow_external_refs, a.analyze)
+    try:
+        languages = parse_languages(a.languages)
+    except Refused as e:
+        ap.error(str(e))
+    build(a.stock, a.out, tk, {0x02} | (set() if a.no_menu else {0x07}), not a.no_bluetooth_patches, a.allow_external_refs, a.analyze, languages)
 
 
 if __name__ == "__main__":

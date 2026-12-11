@@ -31,6 +31,6 @@ fit3:       ## 갤럭시 핏3 .f3x 앱 빌드 (FIT3_TOOLKIT 경로 필요)
 fit3-fw-test: ## 핏3 펌웨어 로더 컴파일 + 패처 테스트 (순정 패키지 없이)
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) python3 -I scripts/test_build_fit3_fw.py
 
-fit3-fw:    ## 핏3 펌웨어 패키지: 시계 화면·앱 목록을 Death Watch로 교체. make fit3-fw STOCK=stock-aza3.bin [FW_ARGS=--analyze]
+fit3-fw:    ## 핏3 펌웨어 패키지: 시계 화면·앱 목록을 Death Watch로 교체. make fit3-fw STOCK=stock-aza3.bin [FW_ARGS="--analyze --languages all"] (기본: 영어·한국어 언어 파일만)
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) python3 -I scripts/build_fit3_fw.py $(STOCK) build/fit3/deathwatch-fw.bin $(FW_ARGS)
