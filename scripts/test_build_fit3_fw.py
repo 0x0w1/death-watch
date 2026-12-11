@@ -252,6 +252,99 @@ class Hangul(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
+class AddFile(unittest.TestCase):
+    def test_added_file_round_trips(self):
+        import fwd
+        p = fake_package(Languages.PATHS)
+        fw.add_file(p, "/nand/system/image/dw_x.bin", b"\x01\x02" * 5000)
+        self.assertEqual(p.pkt_head[70], len(Languages.PATHS) + 1)
+        f = tempfile.NamedTemporaryFile(suffix=".bin", delete=False); f.write(p.to_bytes()); f.close()
+        q = fwd.Package.load(f.name)                                               # count, offsets and every CRC agree
+        self.assertEqual(q.raw("/nand/system/image/dw_x.bin"), b"\x01\x02" * 5000)
+        self.assertEqual(bytes(q.entries[-1][:4]), bytes(q.entries[q.index["/nand/system/font/language_en.res"]][:4]))   # kind and attribute of a plain file
+
+    def test_refused(self):
+        p = fake_package(Languages.PATHS)
+        with self.assertRaises(fw.Refused): fw.add_file(p, "/nand/system/font/language_en.res", b"x")
+        with self.assertRaises(fw.Refused): fw.add_file(p, "/user/x.bin", b"x")
+
+
+try:
+    import numpy  # noqa: F401
+    HAVE_NP = HAVE_PIL
+except ImportError:
+    HAVE_NP = False
+
+
+@unittest.skipUnless(HAVE_NP, "numpy or Pillow not installed")
+class Fx(unittest.TestCase):
+    def test_frames(self):
+        import gen_fit3_fx as g, zlib
+        a = g.generate()
+        self.assertEqual(len(a), 3 * (g.FX_BOOT + g.FX_NOTE))
+        for t in range(3):
+            for i in range(g.FX_BOOT): self.assertIn(g.name("b", t, i), a)
+            for i in range(g.FX_NOTE): self.assertIn(g.name("n", t, i), a)
+        for n, b in a.items():
+            self.assertEqual(len(b), 4 + 256 * 402 * 2, n)
+            self.assertEqual(g.encode(g.decode(b)), b)
+        packed = sum(len(zlib.compress(b, 9)) for b in a.values())
+        self.assertTrue(6_700_000 < packed < 8_200_000, packed)                     # with the 3.7 MB of the rest: 10 MiB .. 12 MB
+        self.assertEqual(g.generate()[g.name("n", 2, 3)], a[g.name("n", 2, 3)])     # deterministic
+
+    def test_vox_c_agrees(self):
+        import gen_fit3_fx as g, re
+        src = open(os.path.join(os.path.dirname(fw.SRC), "..", "vox.c"), encoding="utf-8").read()
+        self.assertEqual(int(re.search(r"#define FX_BOOT (\d+)", src).group(1)), g.FX_BOOT)
+        self.assertEqual(int(re.search(r"#define FX_NOTE (\d+)", src).group(1)), g.FX_NOTE)
+        self.assertIn('"P:' + g.DEVICE_DIR + 'dw_"', src)
+
+
+CLANG = next((c for c in ("/usr/bin/clang", "/usr/bin/cc", "/usr/bin/gcc") if os.path.exists(c)), None)
+
+
+@unittest.skipUnless(HAVE_TK and CLANG, "fit3-toolkit or a C compiler for the PC not found")
+class Wrap(unittest.TestCase):
+    """fit3/vox.c enqueue / ascii_upper (VOX_FW) compiled for the PC: scripts/test_fit3_wrap.c"""
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+        cls.exe = os.path.join(tempfile.mkdtemp(prefix="dw_wrap_"), "wrap")
+        subprocess.run([CLANG, "-w", "-std=gnu11", "-I" + os.path.join(TK, "src", "watch"), "-o", cls.exe, os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_fit3_wrap.c")],
+                       check=True, capture_output=True)
+
+    def lines(self, *msgs):
+        import subprocess
+        out = subprocess.run([self.exe] + list(msgs), check=True, capture_output=True).stdout.decode("utf-8")
+        res, cur = [], []
+        for ln in out.splitlines():
+            if ln == "--": res.append(cur); cur = []
+            else: cur.append(ln.split("|", 1)[1])
+        return res
+
+    def cols(self, t): return sum(2 if 0xac00 <= ord(c) <= 0xd7a3 or 0x3131 <= ord(c) <= 0x3163 else 1 for c in t)
+
+    def test_words_stay_whole(self):
+        (a, b, c, d) = self.lines("!엄마\t밥 먹었니? 똠얌꿍 뷁 ㅋㅋ ok", "!Kakao\tHello world this is a long message\nsecond line", ">COGITATOR ONLINE", "!a\nb\t  x  \n\n y")
+        self.assertEqual(a, ["엄마: 밥 먹었니?", "똠얌꿍 뷁 ㅋㅋ OK"])
+        self.assertEqual(b, ["KAKAO: HELLO WORLD", "THIS IS A LONG", "MESSAGE", "SECOND LINE"])
+        self.assertEqual(c, ["> COGITATOR ONLINE"])
+        self.assertEqual(d, ["A B: X", "Y"])
+
+    def test_long_words_are_cut_at_the_line_end(self):
+        (a, b) = self.lines("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123", "가나다라마바사아자차카타파하")
+        self.assertEqual(a, ["ABCDEFGHIJKLMNOPQRS", "TUVWXYZ0123"])
+        self.assertEqual(b, ["가나다라마바사아자", "차카타파하"])
+
+    def test_every_line_fits(self):
+        import random
+        rnd = random.Random(3); words = ["가", "한글", "메시지가", "도착했습니다", "OK", "ㅋㅋㅋ", "A" * 25, "뷁" * 12, "x"]
+        for _ in range(40):
+            msg = "!" + rnd.choice(words) + "\t" + " ".join(rnd.choice(words) + ("\n" if rnd.random() < 0.1 else "") for _ in range(rnd.randrange(1, 14)))
+            for ln in self.lines(msg)[0]: self.assertLessEqual(self.cols(ln), 19, ln)
+
+
+@unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
 class Loader(unittest.TestCase):
     def test_build(self):
         blob, syms = fw.compile_loader(TK, tempfile.mkdtemp(prefix="dw_fw_test_"))

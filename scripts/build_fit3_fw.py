@@ -6,7 +6,7 @@
     FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin --analyze                          # what would be patched, and every check, without writing anything
     FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin build/fit3/deathwatch-fw.bin       # the package (then flash it with the toolkit's f3_flash.py)
 
-Options: --no-menu (keep the stock app list), --languages en,ko (the default: keep only these language packs, about 14 MB of the 18 MB package are the other 64; `all` keeps
+Options: --no-fx (leave out the CRT animation files of scripts/gen_fit3_fx.py, about 7.7 MB of the package), --no-menu (keep the stock app list), --languages en,ko (the default: keep only these language packs, about 14 MB of the 18 MB package are the other 64; `all` keeps
 every pack; a missing pack makes the watch fall back to English), --no-bluetooth-patches (the final package: nobody in range can connect, and you cannot flash again from a PC without a reset),
 --allow-external-refs (hook a function that other code also calls; refused by default).
 
@@ -17,7 +17,8 @@ What it changes in the main image (every old byte is checked first; nothing is w
      its constant in the trampoline) followed by a b.w back, so the stock function still runs when the wrapper calls it
      (FACE: STOCK, MENU: STOCK, safe mode). A prologue that is not position independent, a branch into the overwritten bytes, a function shared with another window, or another
      reference to a hooked function stops the build.
-  3. the language packs not chosen with --languages are left out of the package
+  3. the language packs not chosen with --languages are left out of the package, and the CRT animations (scripts/gen_fit3_fx.py) are added as files in /nand/system/image;
+     the package must stay in the 10..40 MiB that fit3-toolkit f3_flash.py accepts
   4. the toolkit's two Bluetooth patches (unless --no-bluetooth-patches), the image CRC and every checksum of the package (fit3-toolkit fwd.py); the result is run through validate_fwd.py.
 The toolkit (https://github.com/yksen/fit3-toolkit) is used as a library: fwd.py, build_package.py (addresses, Bluetooth patches, b.w encoding) and ui.h. Addresses: R390XXU0AZA3 only."""
 import argparse, os, re, struct, subprocess, sys, tempfile
@@ -304,7 +305,36 @@ def parse_languages(spec):
     return codes
 
 
-def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None):
+FLASH_MIN, FLASH_MAX = 10 << 20, 40 << 20                              # what fit3-toolkit f3_flash.py accepts as a package ("a package is about 18 MB")
+FX_TEMPLATE = "/nand/system/font/language_en.res"                         # the entry whose kind and attribute an added file takes (a plain file under /nand/system)
+
+
+def add_file(p, path, raw, template=FX_TEMPLATE):
+    """append a component: `raw` written to `path` on the watch, as a one-file deflate ZIP without a data descriptor (what the stock components are and fwd.py reads).
+    The firmware's updater saves every component of the package at the path of its entry (strings of the stock updater: 'body type:%d ... buf[%s]', 'file save %s')."""
+    import fwd, io, zipfile
+    if path in p.index: raise Refused("%s is already in the package" % path)
+    if len(path) > 115 or not path.startswith("/nand/system/"): raise Refused("bad path %s" % path)
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        zi = zipfile.ZipInfo(path.rsplit("/", 1)[1], date_time=(2026, 1, 1, 0, 0, 0)); zi.compress_type = zipfile.ZIP_DEFLATED; zi.create_system = 0
+        z.writestr(zi, raw, compresslevel=9)
+    zb = b.getvalue(); assert u16(zb, 6) & 8 == 0, "data descriptor"
+    e = bytearray(p.entries[p.index[template]]); e[12:128] = path.encode().ljust(116, b"\0")
+    p.entries.append(e); p.zips.append(zb); p.crcs.append(fwd.p32(fwd.crc32(raw))); p.index[path] = len(p.entries) - 1
+    head = bytearray(p.pkt_head); head[70] = len(p.entries); p.pkt_head = bytes(head)
+
+
+def add_fx(p):
+    """the CRT animations of fit3/vox.c (scripts/gen_fit3_fx.py) as files in /nand/system/image/; returns (count, bytes on the watch)"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import gen_fit3_fx
+    frames = gen_fit3_fx.generate()
+    for n, raw in sorted(frames.items()): add_file(p, gen_fit3_fx.DEVICE_DIR + n, raw)
+    return len(frames), sum(len(b) for b in frames.values())
+
+
+def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None, fx=True):
     import fwd, build_package as bp
     work = tempfile.mkdtemp(prefix="dw_fw_")
     loader, syms = compile_loader(tk, work)
@@ -327,6 +357,9 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
         sys.exit("refused: %s" % e)
     kept = sorted(path.rsplit("/", 1)[1] for path in p.paths() if LANG_RE.match(path))
     print("language packs: %d kept (%s), %d dropped, %d -> %d bytes of components" % (len(kept), ", ".join(kept), len(dropped), before, sum(len(z) for z in p.zips)))
+    if fx:
+        n, raw_bytes = add_fx(p)
+        print("CRT animations: %d frames in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))
     if analyze: print("analysis only: nothing written"); return
     loader = fill_trampolines(loader, bp.FREE_START, hooks)
     raw[bp.at(bp.FREE_START):bp.at(lend)] = loader
@@ -336,6 +369,9 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
         if bluetooth_patches: raw[bp.at(vma):bp.at(vma) + len(new)] = new
     p.set_raw(fwd.MAIN, fwd.fix_main_crc(bytes(raw)))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    data = p.to_bytes()
+    if not FLASH_MIN <= len(data) <= FLASH_MAX:
+        sys.exit("the package would be %d bytes: fit3-toolkit f3_flash.py takes %d to %d bytes only (add the animations, keep more languages, or --languages all)" % (len(data), FLASH_MIN, FLASH_MAX))
     p.save(out)
     print("Bluetooth patches: %s" % ("applied (anyone in range can connect: rebuild with --no-bluetooth-patches when you are done)" if bluetooth_patches else "none"))
     r = subprocess.run([sys.executable, "-I", os.path.join(tk, "src", "firmware", "validate_fwd.py"), out], capture_output=True, text=True)
@@ -354,6 +390,7 @@ def main():
     ap.add_argument("--no-menu", action="store_true", help="keep the stock app list (only the watch face is replaced)")
     ap.add_argument("--no-bluetooth-patches", action="store_true", help="leave the stock Bluetooth behaviour (the final package)")
     ap.add_argument("--languages", default=DEFAULT_LANGUAGES, help="language packs to keep, comma-separated codes with all their regional variants (default %(default)s; en is required), or all")
+    ap.add_argument("--no-fx", action="store_true", help="leave out the CRT animation files (the package may then be too small for f3_flash.py)")
     ap.add_argument("--allow-external-refs", action="store_true", help="hook functions that other code also references (read them first)")
     a = ap.parse_args()
     tk = toolkit(a.toolkit)
@@ -367,7 +404,7 @@ def main():
         languages = parse_languages(a.languages)
     except Refused as e:
         ap.error(str(e))
-    build(a.stock, a.out, tk, {0x02} | (set() if a.no_menu else {0x07}), not a.no_bluetooth_patches, a.allow_external_refs, a.analyze, languages)
+    build(a.stock, a.out, tk, {0x02} | (set() if a.no_menu else {0x07}), not a.no_bluetooth_patches, a.allow_external_refs, a.analyze, languages, not a.no_fx)
 
 
 if __name__ == "__main__":

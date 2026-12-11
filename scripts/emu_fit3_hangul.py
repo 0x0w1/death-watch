@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """emu_fit3_hangul.py: runs the firmware-mode watch face of a package built from your stock R390XXU0AZA3 in the fit3-toolkit emulator (the firmware's own LVGL) and checks
-that a Hangul notification is drawn: the log rows hold the UTF-8 text, and each Hangul character of the first notification line is found on screen pixel for pixel
-(the Galmuri glyph of fit3/fw/hangul_font.h at twice its size). Writes a picture of the screen.
+  - the boot animation: its frames are read from /nand/system/image in order, the screen shows a frame pixel for pixel, and the animation ends
+  - a Hangul notification: the incoming-transmission animation plays, the log rows hold the UTF-8 text wrapped between words, and each Hangul character of the first
+    notification line is found on screen pixel for pixel (the Galmuri glyph of fit3/fw/hangul_font.h at twice its size)
+Writes pictures of the screen (boot, transmission, the log).
 
     FIT3_TOOLKIT=~/src/fit3-toolkit ~/src/fit3-toolkit/local/venv/bin/python -I scripts/emu_fit3_hangul.py stock-aza3.bin [outdir]     # make fit3-fw-emu STOCK=...
 
@@ -21,7 +23,7 @@ WF_CREATE = 0x2c1dc250                                             # window 0x02
 TIMER_HANDLER, INVALIDATE = 0x2c28a46c, 0x2c2782a8
 ACC0 = 0xf945                                                      # THEME_ACC[0]: the colour of a notification line
 TITLE, TEXT = "엄마", "밥 먹었니? 똠얌꿍 뷁 ㅋㅋ ok"                   # 똠 and 뷁 are not in KS X 1001: only a font with all 11,172 syllables has them
-FIRST_LINE = "엄마:밥 먹었니? 똠"                                     # what fit3/vox.c puts on the first line (19 columns, Hangul 2)
+FIRST_LINE = "엄마: 밥 먹었니?"                                       # what fit3/vox.c puts on the first line (19 columns, Hangul 2; 똠얌꿍 goes whole to the next)
 
 
 def sh(*a): return subprocess.run(a, check=True, capture_output=True, text=True).stdout
@@ -74,11 +76,18 @@ def main(argv):
     TABLES = gen_fit3_hangul.build(gen_fit3_hangul.render())
     work = tempfile.mkdtemp(prefix="dw_emu_"); os.makedirs(out, exist_ok=True)
     pkg = os.path.join(work, "fw.bin")
-    sh(sys.executable, "-I", os.path.join(ROOT, "scripts", "build_fit3_fw.py"), stock, pkg)
-    img = os.path.join(work, "main.bin"); open(img, "wb").write(fwd.Package.load(pkg).raw(fwd.MAIN))
+    sh("python3", "-I", os.path.join(ROOT, "scripts", "build_fit3_fw.py"), stock, pkg)          # the system python3: the build needs numpy and Pillow
+    P = fwd.Package.load(pkg); img = os.path.join(work, "main.bin"); open(img, "wb").write(P.raw(fwd.MAIN))
+    files = os.path.join(work, "nand"); os.makedirs(files)                       # the image files of the package, served to lv_fs by name
+    for path in P.paths():
+        if path.startswith("/nand/system/image/dw_") and not os.environ.get("DW_EMU_NO_FX"):         # DW_EMU_NO_FX=1: the files are missing (the screen must still work)
+            open(os.path.join(files, path.rsplit("/", 1)[1]), "wb").write(P.raw(path))
     blob, font = stand_in_font(work)
 
-    s = Screen(img, os.path.join(work, "no-fonts")); e = s.e; s.seed_txt()
+    s = Screen(img, files); e = s.e; s.seed_txt()
+    opened = []; fs_open = s._fs_open
+    def log_open(em): opened.append(e.cstr(em.arg(1)).rsplit("/", 1)[-1]); return fs_open(em)
+    e.hook(0x2c28c544, log_open)
     e.write_code(BASE, blob)
     for i in range(11): e.w32(0x2010b0e0 + 4 * i, font)                       # every Roboto Medium slot
     for i in range(13): e.w32(0x2010b130 + 4 * i, font)                       # every Roboto slot
@@ -101,11 +110,38 @@ def main(argv):
     e.hook(0x2c0cb8f4, rtc)
     for a in (0x2c224d60, 0x2c224f2c): e.hook(a, lambda em: 0)                  # screen-off policy, keep-alive
 
+    import gen_fit3_fx
+    res = []
+    def frame_check(prefix, label):                                             # a full redraw: the screen must be the frame last opened, pixel for pixel
+        e.call(INVALIDATE, scr); s.tick += 30; e.call(TIMER_HANDLER, max_insns=4_000_000_000)   # the refresh timer runs only when time passes
+        last = [n for n in opened if n.startswith(prefix)]
+        ok = bool(last) and os.path.isfile(os.path.join(files, last[-1])) and bytes(s.fb) == open(os.path.join(files, last[-1]), "rb").read()[4:]
+        res.append(ok); print("PASS" if ok else "FAIL", "%s: the screen is %s pixel for pixel" % (label, last[-1] if last else "no frame"))
+        if not ok and os.environ.get("DW_EMU_DEBUG"):
+            fb = bytes(s.fb); cands = {n: open(os.path.join(files, n), "rb").read()[4:] for n in sorted(os.listdir(files))}
+            for y in range(0, 402, 25):
+                row = fb[y * 512:(y + 1) * 512]; print("   row", y, [n for n, b in cands.items() if b[y * 512:(y + 1) * 512] == row][:3])
+            print("   opened tail:", opened[-12:])
+        s.png(os.path.join(out, label + ".png"), 2)
     scr = e.call(WF_CREATE, 0, 0, 0, 0, max_insns=400_000_000)
     s.show(scr)
-    state["notice"] = True
-    for _ in range(220):                                                        # past the 5 s scan, then one character per 50 ms tick
+    for _ in range(10): s.tick += 60; e.call(TIMER_HANDLER, max_insns=4_000_000_000)
+    frame_check("dw_b0", "boot")
+    for _ in range(30): s.tick += 60; e.call(TIMER_HANDLER, max_insns=4_000_000_000)
+    seq = [n for n in opened if n.startswith("dw_b0")]; uniq = list(dict.fromkeys(seq))
+    ok = uniq == [gen_fit3_fx.name("b", 0, i) for i in range(gen_fit3_fx.FX_BOOT)]; res.append(ok)
+    print("PASS" if ok else "FAIL", "boot animation: %d frames read in order, theme 0 (%s .. %s)" % (len(uniq), uniq[0] if uniq else "-", uniq[-1] if uniq else "-"))
+    state["notice"] = True; n0 = len(opened)
+    for _ in range(85):                                                         # past the 5 s scan
         s.tick += 60; e.call(TIMER_HANDLER, max_insns=4_000_000_000)
+        if any(n.startswith("dw_n0") for n in opened[n0:]): break
+    for _ in range(3): s.tick += 60; e.call(TIMER_HANDLER, max_insns=4_000_000_000)
+    frame_check("dw_n0", "transmission")
+    for _ in range(140):                                                        # the animation ends, then one character per 50 ms tick
+        s.tick += 60; e.call(TIMER_HANDLER, max_insns=4_000_000_000)
+    seq = list(dict.fromkeys(n for n in opened[n0:] if n.startswith("dw_n0")))
+    ok = seq == [gen_fit3_fx.name("n", 0, i) for i in range(gen_fit3_fx.FX_NOTE)]; res.append(ok)
+    print("PASS" if ok else "FAIL", "transmission animation: %d frames in order" % len(seq))
     e.call(INVALIDATE, scr); s.tick += 30; e.call(TIMER_HANDLER, max_insns=4_000_000_000)
     png = os.path.join(out, "hangul-notification.png"); s.png(png, 2); print("wrote", png)
 
@@ -113,12 +149,11 @@ def main(argv):
     from probe_lvgl import A
     texts = [e.cstr(e.call(A["label_get_text"], o), 128).encode("latin1").decode("utf-8", "replace") for o in children(e, scr) if e.u32(o) == A["label_class"]]
     rows = [t for t in texts if "엄마" in t or "뷁" in t or "ㅋㅋ" in t]
-    res = []
-    ok = any(t.startswith(FIRST_LINE) for t in texts); res.append(ok)
+    ok = FIRST_LINE in texts; res.append(ok)
     print("PASS" if ok else "FAIL", "a log row holds %r (rows: %r)" % (FIRST_LINE, rows))
-    ok = any("뷁" in t and "ㅋㅋ" in t and "OK" in t for t in texts); res.append(ok)
-    print("PASS" if ok else "FAIL", "the second line keeps 뷁, the jamo ㅋㅋ and upper-cases ASCII")
-    for ch in "엄마밥먹었니똠":
+    ok = "똠얌꿍 뷁 ㅋㅋ OK" in texts; res.append(ok)
+    print("PASS" if ok else "FAIL", "the second line starts with the whole word 똠얌꿍, keeps the jamo ㅋㅋ and upper-cases ASCII")
+    for ch in "엄마밥먹었니똠뷁":
         at = find(s.fb, glyph_mask(ord(ch))); res.append(at is not None)
         print("PASS" if at else "FAIL", "%s (U+%04X) drawn pixel for pixel%s" % (ch, ord(ch), " at %d,%d" % at if at else ""))
     print("%d of %d checks passed" % (sum(res), len(res)))

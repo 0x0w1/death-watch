@@ -10,9 +10,11 @@
  *
  * Rules of .f3x: no mutable globals, no libc, no libgcc, ASCII only.
  *
- * VOX_HANGUL (defined by the firmware mode, fit3/fw/home.c; never in the .f3x, which has no room for it): notifications keep Hangul (U+AC00..U+D7A3 and the compatibility
- * jamo U+3131..U+3163) instead of '?'. The log rows get a font of their own that draws those code points from fit3/fw/hangul_font.h (Galmuri, every syllable, at twice its
- * 12 px) and hands every other one to the Roboto font. Lines are measured in columns: an ASCII character 1, a Hangul one 2 (24 px). */
+ * VOX_FW (defined by the firmware mode, fit3/fw/home.c; never in the .f3x, which has no room for it):
+ *   - notifications keep Hangul (U+AC00..U+D7A3 and the compatibility jamo U+3131..U+3163) instead of '?'. The log rows get a font of their own that draws those code points
+ *     from fit3/fw/hangul_font.h (Galmuri, every syllable, at twice its 12 px) and hands every other one to the Roboto font
+ *   - lines are measured in columns (an ASCII character 1, a Hangul one 2, 24 px) and wrapped between words; a line break of the message starts a new line
+ *   - full-screen CRT animations from image files in /nand/system/image (scripts/gen_fit3_fx.py): at boot, and when a notification arrives */
 #include "ui.h"
 
 /* ---- firmware functions not in ui.h (fit3-toolkit docs/symbols.csv & docs/details.md, R390XXU0AZA3 only) ---- */
@@ -55,7 +57,13 @@ static __attribute__((noinline)) void w_keep(u32 v) { wm_set_screen_off_disabled
 #define KEY1_Y 270
 #define KEY2_Y 334
 #define KEY_H 52
-#ifdef VOX_HANGUL
+#ifdef VOX_FW
+#define FX_PATH "P:/nand/system/image/dw_"                                 /* + kind ('b' boot, 'n' notification) + theme digit + 2-digit frame + ".bin" */
+#define FX_BOOT 14                                                         /* frames: = scripts/gen_fit3_fx.py FX_BOOT, FX_NOTE */
+#define FX_NOTE 8
+#define FX_BOOT_MS 90
+#define FX_NOTE_MS 70
+#define FX_BOOT_UNTIL 120000u                                              /* the boot animation plays for a watch face made this soon after boot */
 #define LINE_BYTES (COLS * 3 / 2 + 2)                                      /* a Hangul character: 3 bytes, 2 columns */
 #define ROW_CAP (LINE_BYTES + 2)                                           /* a row's label text: a line and the cursor */
 #define TMP_BYTES 128
@@ -75,7 +83,7 @@ static const u16 THEME_KEY_BG[THEMES] = { 0x00c0, 0x2080, 0x2000 };
 
 static const char *const DEMOS[4] = {
     "[VOX] DROP INBOUND",
-#ifdef VOX_HANGUL
+#ifdef VOX_FW
     "[VOX] \xea\xb0\x95\xed\x95\x98 \xea\xb0\x9c\xec\x8b\x9c",                              /* "[VOX] 강하 개시" */
     "[CMD] HOLD SECTOR 7",
     "[VOX] \xed\x99\xa9\xec\xa0\x9c\xeb\xa5\xbc \xec\x9c\x84\xed\x95\x98\xec\x97\xac",  /* "[VOX] 황제를 위하여" */
@@ -87,7 +95,7 @@ static const char *const DEMOS[4] = {
 };
 static const u8 PRESET_MIN[6] = { 0, 1, 3, 5, 10, 25 };
 
-#ifdef VOX_HANGUL
+#ifdef VOX_FW
 /* ---- Hangul: a font that draws Hangul from fit3/fw/hangul_font.h and passes every other code point to a Roboto font ----
  * The LVGL 8.3 of R390XXU0AZA3 (LV_USE_LARGE_COORD: lv_coord_t is 32 bits). lv_font_t is 32 bytes (lv_font_load allocates 32; lv_font_get_glyph_dsc_fmt_txt reads dsc at +20);
  * lv_font_glyph_dsc_t: resolved_font +0, adv_w +4, box_w +6, box_h +8, ofs_x +10, ofs_y +12, bpp (4 bits) and is_placeholder (1 bit) in the byte at +14
@@ -104,7 +112,9 @@ struct VFont {
     i32 line_height, base_line; u8 subpx; signed char ul_pos, ul_thick; u8 pad; const void *dsc; const VFont *fallback; void *user_data;
 };
 typedef struct { VFont f; const VFont *base; i32 ofs_y; u8 bmp[HG_W / 8 * HG_H]; } HFont;
-typedef char vfont_is_32_bytes[sizeof(VFont) == 32 ? 1 : -1];
+#ifdef __arm__
+typedef char vfont_is_32_bytes[sizeof(VFont) == 32 ? 1 : -1];             /* on the watch (the PC test of scripts/test_fit3_wrap.c has 64-bit pointers) */
+#endif
 
 /* the 11 rows of a Hangul syllable or jamo (fit3/fw/hangul_font.h; scripts/gen_fit3_hangul.py decode() is the same); 0 for any other code point */
 static int hg_rows(u32 cp, u16 *r) {
@@ -175,13 +185,33 @@ typedef struct {
     lv_obj_t *hdr, *sub, *big, *row[LINES], *key[6], *key_lab[6], *rule[2];
     lv_timer_t *timer;
     char c_hdr[TXT_MAX], c_sub[TXT_MAX], c_big[TXT_MAX], c_row[LINES][ROW_CAP];
-#ifdef VOX_HANGUL
+#ifdef VOX_FW
     HFont hfont;
+    lv_obj_t *fx; u8 fx_kind, fx_i, fx_n, fx_pad; u32 fx_t, fx_ms;
 #endif
 } Vox;
 
 /* ---- helpers (no libc) ---- */
 static void buzz(Vox *s, u32 id) { motor_once(id, 1); s->last_buzz = s->now; }
+#ifdef VOX_FW
+/* ---- CRT animations: a full-screen image on top of everything, its file changed every fx_ms; hidden when it ends. A missing file draws nothing (LVGL refuses the source). ---- */
+static void fx_show(Vox *s) {
+    char p[48], *b = put(p, FX_PATH);
+    *b++ = (char)s->fx_kind; *b++ = (char)('0' + s->theme); b = putn(b, s->fx_i, 2); put(b, ".bin");
+    lv_img_set_src(s->fx, p);                                              /* LVGL copies a file path */
+}
+static void fx_start(Vox *s, u8 kind, u32 frames, u32 ms) {
+    if (!s->fx) return;
+    s->fx_kind = kind; s->fx_n = (u8)frames; s->fx_i = 0; s->fx_ms = ms; s->fx_t = s->now;
+    fx_show(s); lv_obj_clear_flag(s->fx, FL_HIDDEN);
+}
+static void fx_step(Vox *s) {
+    if (!s->fx_n || s->now - s->fx_t < s->fx_ms) return;
+    s->fx_t = s->now;
+    if (++s->fx_i < s->fx_n) { fx_show(s); return; }
+    s->fx_n = 0; lv_obj_add_flag(s->fx, FL_HIDDEN);
+}
+#endif
 static __attribute__((noinline)) void dirty(Vox *s) { s->dirty = 1; s->dirty_t = s->now; }
 static __attribute__((noinline)) char *put_pair(char *p, u32 a, u32 b) { p = putn(p, a % 100u, 2); *p++ = ':'; return putn(p, b % 100u, 2); }
 static __attribute__((noinline)) void save_now(Vox *s) {
@@ -189,13 +219,16 @@ static __attribute__((noinline)) void save_now(Vox *s) {
     blob_save(SAVE_PATH, &f, sizeof f); s->dirty = 0;
 }
 
-#ifdef VOX_HANGUL
+#ifdef VOX_FW
 /* notification text -> the log: ASCII in upper case, Hangul kept (2 columns), anything else '?'. At most `cols` columns and n - 1 bytes; never cuts a character. */
 static char *ascii_upper(char *d, const u8 *src, u32 max, u32 n, u32 cols) {
     u32 i = 0, o = 0, w = 0;
     while (i < max && src[i] && w < cols) {
         u8 c = src[i];
-        if (c < 0x80) { if (o + 1 >= n) break; d[o++] = (char)(c < 32 ? ' ' : (c >= 'a' && c <= 'z') ? c - 32 : c); i++; w++; continue; }
+        if (c < 0x80) {                                                    /* a line break stays one (enqueue wraps there), other control characters become spaces */
+            if (o + 1 >= n) break;
+            d[o++] = (char)(c == '\n' ? '\n' : c < 32 ? ' ' : (c >= 'a' && c <= 'z') ? c - 32 : c); i++; w++; continue;
+        }
         if (c >> 4 == 0xe && i + 2 < max && (src[i + 1] & 0xc0) == 0x80 && (src[i + 2] & 0xc0) == 0x80) {
             u32 cp = (c & 15u) << 12 | (src[i + 1] & 63u) << 6 | (src[i + 2] & 63u);
             if (cp - 0xac00u < 11172u || cp - 0x3131u < 51u) {
@@ -221,6 +254,40 @@ static char *ascii_upper(char *d, const u8 *src, u32 max, u32 n) {
 #endif
 
 /* ---- queue ---- */
+#ifdef VOX_FW
+static u32 u8cols(u8 c) { return u8len(c) == 3 ? 2u : 1u; }          /* columns of the character that starts with c: Hangul 2 */
+/* the text as log lines of at most COLS columns: words stay whole (a word longer than a line is cut where the line ends), a '\n' of the text starts a new line, spaces at
+ * the start of a line and runs of spaces or line breaks are dropped, and a character is never split between lines */
+static __attribute__((noinline)) void enqueue(Vox *s, const char *text, u8 accent) {
+    u32 i = 0, first = 1;
+    for (;;) {
+        while (text[i] == ' ' || text[i] == '\n') i++;
+        if (!text[i] && !first) break;
+        if (s->q_tail - s->q_head >= QUEUE) s->q_head++;
+        Line *l = &s->queue[s->q_tail++ % QUEUE];
+        u32 p = 0, w = 0;
+        if (!accent && first) { l->t[0] = '>'; l->t[1] = ' '; p = w = 2; }
+        u32 w0 = w; first = 0;
+        while (text[i] && text[i] != '\n') {
+            u32 j = i, ww = 0;                                             /* the next word: text[i..j), ww columns */
+            while (text[j] && text[j] != ' ' && text[j] != '\n') { ww += u8cols((u8)text[j]); j += u8len((u8)text[j]); }
+            u32 gap = w > w0 ? 1u : 0u;
+            if (w + gap + ww <= COLS) {
+                if (gap) { l->t[p++] = ' '; w++; }
+                mcopy(l->t + p, text + i, j - i); p += j - i; w += ww; i = j;
+                while (text[i] == ' ') i++;
+                continue;
+            }
+            if (w > w0) break;                                             /* the word starts the next line */
+            while (text[i] && text[i] != ' ' && text[i] != '\n' && w + u8cols((u8)text[i]) <= COLS) {   /* longer than a line: cut it */
+                u32 n = u8len((u8)text[i]); w += u8cols((u8)text[i]); mcopy(l->t + p, text + i, n); p += n; i += n;
+            }
+            break;
+        }
+        l->t[p] = 0; l->accent = accent;
+    }
+}
+#else
 static __attribute__((noinline)) void enqueue(Vox *s, const char *text, u8 accent) {
     u32 i = 0;
     do {
@@ -228,19 +295,11 @@ static __attribute__((noinline)) void enqueue(Vox *s, const char *text, u8 accen
         Line *l = &s->queue[s->q_tail++ % QUEUE];
         u32 p = 0;
         if (!accent && !i) { l->t[0] = '>'; l->t[1] = ' '; p = 2; }
-#ifdef VOX_HANGUL
-        u32 w = p;                                                         /* columns: a 3-byte (Hangul) character takes 2; a line never splits one */
-        while (text[i]) {
-            u32 n = u8len((u8)text[i]), cw = n == 3 ? 2 : 1;
-            if (w + cw > COLS) break;
-            mcopy(l->t + p, text + i, n); p += n; i += n; w += cw;
-        }
-#else
         while (text[i] && p < COLS) l->t[p++] = text[i++];
-#endif
         l->t[p] = 0; l->accent = accent;
     } while (text[i]);
 }
+#endif
 
 /* ---- notifications ---- */
 static void scan_notices(Vox *s, int announce) {
@@ -255,14 +314,19 @@ static void scan_notices(Vox *s, int announce) {
         if (i < SEEN && i < s->seen_n) continue;
         s->seen[s->seen_n++ % SEEN] = seq; if (s->seen_n >= 2 * SEEN) s->seen_n -= SEEN;
         if (!announce) continue;
-#ifdef VOX_HANGUL
-        char *b = ascii_upper(s->tmp, s->rec + NOTICE_TITLE, 0xa2, 40, 15); *b++ = ':';
+#ifdef VOX_FW
+        char *b = ascii_upper(s->tmp, s->rec + NOTICE_TITLE, 0xa2, 40, 15);
+        for (char *q = s->tmp; q < b; q++) if (*q == '\n') *q = ' ';            /* a title is one line */
+        *b++ = ':'; *b++ = ' ';
         ascii_upper(b, s->rec + NOTICE_TEXT, 0x222, (u32)(s->tmp + sizeof s->tmp - b), QUEUE * COLS);
 #else
         char *b = ascii_upper(s->tmp, s->rec + NOTICE_TITLE, 0xa2, 16); *b++ = ':';
         ascii_upper(b, s->rec + NOTICE_TEXT, 0x222, (u32)(s->tmp + sizeof s->tmp - b));
 #endif
         enqueue(s, s->tmp, 1);
+#ifdef VOX_FW
+        fx_start(s, 'n', FX_NOTE, FX_NOTE_MS);
+#endif
     }
 }
 
@@ -391,7 +455,7 @@ static void tick(lv_timer_t *tm) {
         if (s->cur.accent) buzz(s, 4);
     } else if (s->typing) {
         if (s->cur.t[s->cur_len]) {
-#ifdef VOX_HANGUL
+#ifdef VOX_FW
             u8 c = (u8)s->cur.t[s->cur_len]; s->cur_len += u8len(c);       /* one character per tick, whatever its UTF-8 length */
             if (c != ' ' && s->now - s->last_buzz >= BUZZ_GAP_MS) buzz(s, 1);
 #else
@@ -404,6 +468,9 @@ static void tick(lv_timer_t *tm) {
     }
 
     if (s->now - s->last_scan >= SCAN_MS) { s->last_scan = s->now; scan_notices(s, 1); }
+#ifdef VOX_FW
+    fx_step(s);
+#endif
     if (s->dirty && s->now - s->dirty_t > 3000) save_now(s);
     render(s);
 }
@@ -427,7 +494,7 @@ static void *vox_create(lv_obj_t *root) {
     s->sub = mk_c(root, 28, FT_LOG);
     s->big = mk_c(root, 62, FT_POINT);
     for (int i = 0; i < 2; i++) s->rule[i] = mk_box(root, 6, 52 + i * 66, SCREEN_W - 12, 1, 0, 0);
-#ifdef VOX_HANGUL
+#ifdef VOX_FW
     const void *row_font = hf_init(&s->hfont, FT_LOG);                     /* freed with s: the rows are deleted after the screen's DELETE event and never draw again */
 #define ROW_FONT row_font
 #else
@@ -441,6 +508,10 @@ static void *vox_create(lv_obj_t *root) {
     }
 
     apply_theme(s);
+#ifdef VOX_FW
+    s->fx = lv_img_create(root); lv_obj_set_pos(s->fx, 0, 0); lv_obj_add_flag(s->fx, FL_HIDDEN);   /* last child: on top of the terminal */
+    if (s->now < FX_BOOT_UNTIL) fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
+#endif
     enqueue(s, "COGITATOR ONLINE", 0);
     scan_notices(s, 0); s->last_scan = s->now;
     s->timer = lv_timer_create(tick, TICK_MS, s);

@@ -12,7 +12,7 @@
  *
  * Freestanding C: no libc, no libgcc, no .data/.bss. Per-boot state is one word in the RAM record of window 0x10 (zero in flash, unused by the stock firmware and by this build). */
 #include "ui.h"
-#define VOX_HANGUL                                                /* notifications in Hangul: the font tables (fit3/fw/hangul_font.h) only fit here, not in the .f3x */
+#define VOX_FW                                                    /* firmware-mode extras of vox.c: Hangul, word wrap, CRT animations (no room for them in the .f3x) */
 #include "../vox.c"
 
 #define WF_ID 0x02                                                /* watch face window */

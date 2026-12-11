@@ -11,7 +11,7 @@ AMOLED 검정 화면에 고대비 픽셀 폰트가 타자기처럼 한 글자씩
 | --- | --- | --- |
 | 갤럭시 워치4 이후, Wear OS 4 이상 (API 33+) | `app/`: ADB로 기본 홈 런처를 교체 | 홈 화면 전체, 비프음과 15ms 진동, 심박, 알림 |
 | 갤럭시 핏3 (SM-R390, 펌웨어 R390XXU0AZA3) | `fit3/`: 비공식 [fit3-toolkit](https://github.com/yksen/fit3-toolkit) Hub에서 도는 `.f3x` 네이티브 앱 | Hub에서 연 동안 전체 화면, 진동(80ms 패턴), 알림, 걸음 수·심박 표시. 홈 교체·소리는 안 됩니다. 자세한 내용은 [fit3/README.md](fit3/README.md) |
-| 갤럭시 핏3 펌웨어 모드 (실험, 실기기 미검증) | `fit3/fw/`: 순정 펌웨어를 패치해 시계 화면과 앱 목록을 교체 | 부팅 첫 화면이 VOX 터미널, 앱 목록은 RITES 메뉴. 순정 화면으로 되돌리는 스위치와 세이프 모드 포함. 언어 파일은 영어·한국어만 넣어 패키지가 약 3.7 MB(순정 18 MB). 알림의 한글(11,172자 전부)을 그대로 표시. 배포 패키지는 Google Drive에만 올림(`make fit3-fw-release`). 자세한 내용은 [fit3/fw/README.md](fit3/fw/README.md) |
+| 갤럭시 핏3 펌웨어 모드 (실험, 실기기 미검증) | `fit3/fw/`: 순정 펌웨어를 패치해 시계 화면과 앱 목록을 교체 | 부팅 첫 화면이 VOX 터미널, 앱 목록은 RITES 메뉴. 순정 화면으로 되돌리는 스위치와 세이프 모드 포함. 언어 파일은 영어·한국어만, 대신 직접 그린 CRT 켜짐·수신 애니메이션을 넣어 패키지 약 11.4 MB(플래싱 도구가 받는 10 MB 이상, 12 MB 이하). 알림의 한글(11,172자 전부)을 단어 단위 줄바꿈으로 표시. 배포 패키지는 Google Drive에만 올림(`make fit3-fw-release`). 자세한 내용은 [fit3/fw/README.md](fit3/fw/README.md) |
 
 ## 구조
 
@@ -41,6 +41,8 @@ death-watch/
 ├─ scripts/build_fit3.sh                  핏3 앱을 .f3x로 빌드 (FIT3_TOOLKIT 필요)
 ├─ scripts/build_fit3_fw.py               핏3 순정 펌웨어 패키지를 패치 (make fit3-fw, 테스트: make fit3-fw-test)
 ├─ scripts/gen_fit3_hangul.py             펌웨어 모드 한글 글꼴 표 생성 (make fit3-hangul)
+├─ scripts/gen_fit3_fx.py                 펌웨어 모드 CRT 애니메이션 그림 생성 (빌드할 때 자동)
+├─ scripts/test_fit3_wrap.c               vox.c 줄바꿈을 PC에서 시험 (make fit3-fw-test)
 ├─ scripts/emu_fit3_hangul.py             toolkit 에뮬레이터에서 한글 알림 확인 (make fit3-fw-emu)
 ├─ scripts/release_fit3_fw.sh             태그된 펌웨어 패키지를 빌드해 Google Drive에 업로드 (make fit3-fw-release)
 └─ third_party/Galmuri-OFL.txt            폰트 라이선스
