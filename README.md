@@ -97,3 +97,11 @@ scripts/restore_stock.sh   192.168.0.10:41234   # 또는 make restore WATCH=...
 - `make build` / `make deploy` / `make restore` / `make emulator`(AVD `cogitator-wear`, Wear OS 6 큰 원형)
 - 에뮬레이터에는 진동 모터가 없고 심박 센서도 값을 주지 않습니다. 진동·소리·심박은 실기기에서 확인해야 합니다.
 - 폰에서 테스트 메시지 보내기(컴패니언 앱은 아직 없음): Data Layer `MessageClient.sendMessage(nodeId, "/vox/message", "TEXT".toByteArray())`
+
+## 라이선스
+
+[GNU GPL v3.0](LICENSE) (`GPL-3.0-or-later`). 누구나 쓰고 고치고 배포할 수 있습니다. 대신 고친 것을 배포할 때는 소스 코드를 같은 GPL 조건으로 공개해야 합니다.
+
+- 글꼴 Galmuri는 SIL OFL 1.1을 따릅니다 (`third_party/Galmuri-OFL.txt`).
+- 핏3 앱이 빌드할 때 쓰는 [fit3-toolkit](https://github.com/yksen/fit3-toolkit)은 Apache-2.0입니다. 이 저장소에 포함돼 있지 않고, Apache-2.0은 GPLv3과 함께 쓸 수 있습니다.
+- 워해머 40,000과 그 명칭은 Games Workshop의 상표·IP이고, 이 라이선스가 다루지 않습니다.
