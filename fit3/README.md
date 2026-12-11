@@ -15,7 +15,7 @@
   - **CHRONO (스톱워치 & 카운트다운)**: 대형 `MM:SS` 표시, `GO`/`STOP` 시작·정지, `SET`으로 스톱워치 / 1·3·5·10·25분(뽀모도로) 프리셋 순환(길게 누르면 리셋). 카운트다운 종료 시 강한 3연속 진동과 `[CHRONO] TIME UP!` 출력.
   - **TALLY (전술 카운터)**: 대형 4자리 카운터, `+1`/`-1`(길게 누르면 0으로 리셋), `/user/deathwatch.sav` 영구 저장.
 - **하단 공용 키 (모든 모드)**:
-  - `THEME`: Mechanicus(녹색) · Imperial Guard(호박색) · Inquisition(적색) 전환 및 저장. 원색 대신 채도를 낮춘 색입니다. 펌웨어 모드는 챕터 테마를 씁니다([fw/README.md](fw/README.md#챕터-테마)).
+  - `THEME`: Mechanicus(녹색) · Imperial Guard(호박색) · Inquisition(적색) 전환 및 저장. 원색 대신 채도를 낮춘 색입니다. 펌웨어 모드는 헬멧 종류를 씁니다([fw/README.md](fw/README.md#헬멧-종류)).
   - `VIB`: 핏3 내장 진동 패턴 `#1..#12` 순환 테스트.
   - `ON` / `AUTO`: 화면 항상 켜짐 토글 및 저장.
 

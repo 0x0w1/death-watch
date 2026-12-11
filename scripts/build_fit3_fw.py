@@ -329,7 +329,7 @@ CACHE = os.path.join(ROOT, "build", "fit3", "cache")                      # rend
 
 
 def add_fx(p):
-    """the image files of fit3/fw/face.c in /nand/system/image/: the CRT animations (scripts/gen_fit3_fx.py) and the turning chapter helmets
+    """the image files of fit3/fw/face.c in /nand/system/image/: the CRT animations (scripts/gen_fit3_fx.py) and the turning helmets
     (scripts/gen_fit3_helmet.py); returns (count, bytes on the watch)"""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import gen_fit3_fx, gen_fit3_helmet

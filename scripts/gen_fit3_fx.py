@@ -4,7 +4,7 @@
 
     python3 -I scripts/gen_fit3_fx.py <outdir>          # writes the frames and prints their sizes (needs Pillow and numpy)
 
-Two animations, each in the colour of the six chapter themes of fit3/fw/face.c (Ultramarines, Blood Angels, Dark Angels, Imperial Fists, White Scars, Deathwatch):
+Two animations, each in the colour of the six helmet styles of fit3/fw/face.c (Assault, Vanguard, Heavy, Grey Knight, Steel Chaos, Skull):
   dw_b<theme><nn>.bin  boot (FX_BOOT frames): the tube warms up (a dot, a line), static fills the screen, a cog emblem and DEATH WATCH come through, the picture settles
   dw_n<theme><nn>.bin  incoming transmission (FX_NOTE frames): a burst of static with tearing and ++ VOX INCOMING ++, played when a notification arrives
 A frame is lv_img_header_t (cf 4 = LV_IMG_CF_TRUE_COLOR, 256 x 402) and RGB565 little endian pixels: the firmware's LVGL draws such a file pixel for pixel
@@ -15,8 +15,8 @@ import os, struct, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TTF = os.path.join(ROOT, "app", "src", "main", "res", "font", "galmuri11_bold.ttf")
 W, H = 256, 402
-FX_BOOT, FX_NOTE = 8, 4                                        # frames per chapter; fit3/fw/face.c plays them at FX_BOOT_MS / FX_NOTE_MS
-THEMES = ((0x82, 0xAE, 0xF4), (0xF2, 0x80, 0x74), (0x88, 0xC8, 0x7A), (0xF2, 0xD2, 0x5C), (0xE4, 0xDC, 0xC8), (0xC4, 0xC8, 0xD0))   # chapter FG of fit3/fw/face.c
+FX_BOOT, FX_NOTE = 8, 4                                        # frames per helmet; fit3/fw/face.c plays them at FX_BOOT_MS / FX_NOTE_MS
+THEMES = ((0x82, 0xAE, 0xF4), (0xF2, 0x80, 0x74), (0x88, 0xC8, 0x7A), (0xF2, 0xD2, 0x5C), (0xE4, 0xDC, 0xC8), (0xC4, 0xC8, 0xD0))   # helmet FG of fit3/fw/face.c
 GAIN = 0.82                                                    # the whole picture a step below full white: bright, not glaring
 DEVICE_DIR = "/nand/system/image/"
 

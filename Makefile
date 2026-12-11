@@ -35,7 +35,7 @@ fit3-fw:    ## 핏3 펌웨어 패키지: 시계 화면·앱 목록을 Death Watc
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) python3 -I scripts/build_fit3_fw.py $(STOCK) build/fit3/deathwatch-fw.bin $(FW_ARGS)
 
-fit3-fw-emu: ## 핏3 펌웨어 모드 시계 화면(챕터·헬멧·애니메이션·한글 알림)을 toolkit 에뮬레이터에서 그려 확인. make fit3-fw-emu STOCK=stock-aza3.bin
+fit3-fw-emu: ## 핏3 펌웨어 모드 시계 화면(헬멧·애니메이션·한글 알림)을 toolkit 에뮬레이터에서 그려 확인. make fit3-fw-emu STOCK=stock-aza3.bin
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) $(FIT3_TOOLKIT)/local/venv/bin/python -I scripts/emu_fit3_face.py $(STOCK)
 

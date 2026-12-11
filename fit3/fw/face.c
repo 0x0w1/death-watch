@@ -1,19 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* face.c: the watch face of the firmware mode (window 0x02, created by fit3/fw/home.c), an Inquisitorial dossier for one of six Space Marine chapter themes.
+/* face.c: the watch face of the firmware mode (window 0x02, created by fit3/fw/home.c), an Inquisitorial dossier for one of six helmet patterns.
  *
- *   +++ CHAPTER +++                        [helmet]   the chapter helmet (64 x 74, 16 frames, scripts/gen_fit3_helmet.py) turns once when the screen comes on,
- *   2026. 12. 11 | Dec. 11. 2026                      a notification arrives or it is tapped
- *   21:15:30 (tap: 12 h / 24 h)
- *   CHRONO-RITE 24H
- *   [skull][battery gauge] 87%
- *   ----------------------------------------------
- *   +++ VOX-CAST 09:14 +++                            VOX: the notification log (Hangul and Latin, wrapped by fit3/fw/text.h; hold it to clear)
- *   4 log rows                                        CHRONO: stopwatch / countdown; TALLY: a counter
- *   [ VOX ] [ CHRONO ] [ TALLY ]
- *
+ * Six helmet-specific headers share a live RTC, battery, notification log, CHRONO and TALLY.
  * Every text uses the pixel fonts of fit3/fw/fonts.h (JetBrains Mono; Hangul from Fusion Pixel 12px Monospaced KR), some doubled, through an lv_font_t of our
- * own (PixFont). Colours come in four brightness steps per chapter (ACC: what just arrived; FG: the clock, older notifications; MID: calm labels; DIM: quiet).
- * Settings (chapter, 12 h clock, screen kept on) are in /user/dw_face.sav; the RITES menu (fit3/fw/home.c) changes them and the face reads them when shown.
+ * own (PixFont). Colours come in four brightness steps per helmet (ACC: what just arrived; FG: the clock, older notifications; MID: calm labels; DIM: quiet).
+ * Settings (helmet, 12 h clock, screen kept on) are in /user/dw_face.sav; the RITES menu (fit3/fw/home.c) changes them and the face reads them when shown.
  * Full-screen CRT animations (scripts/gen_fit3_fx.py) play at boot and when a notification arrives. Freestanding: no libc, no .data/.bss. */
 #include "fonts.h"
 #include "text.h"
@@ -29,6 +20,7 @@
 #define lv_timer_resume(t)                     F(0x2c28a626, void, (lv_timer_t *))(t)
 #define SYS_LANG (*(volatile u8 *)0x200fafe0)                                   /* index into the 69 language packs (0x2c30d1ec): 28 = language_ko.res */
 #define LANG_KO 28
+#define ALIGN_RIGHT 3 /* LV_TEXT_ALIGN_RIGHT in LVGL 8 */
 
 #define NOTICE_REC_SIZE 0x600
 #define NOTICE_SEQ 0x124
@@ -43,15 +35,25 @@
 #define SAVE_PATH "/user/dw_face.sav"
 #define SAVE_MAGIC 0x33465744u                                                  /* "DWF3" */
 
-/* ---- chapters ---- */
+/* ---- helmets ---- */
 #define THEMES 6
-static const char *const CH_NAME[THEMES] = { "ULTRAMARINES", "BLOOD ANGELS", "DARK ANGELS", "IMPERIAL FISTS", "WHITE SCARS", "DEATHWATCH" };
+static const char *const HELMET_NAME[THEMES] = { "ASSAULT", "VANGUARD", "HEAVY", "GREY KNIGHT", "STEEL CHAOS", "SKULL" };
 static const u16 C_ACC[THEMES]  = { 0xd73f, 0xfeb9, 0xdf9a, 0xff99, 0xffdd, 0xf79e };   /* pale: what just arrived */
 static const u16 C_FG[THEMES]   = { 0x857e, 0xf40e, 0x8e4f, 0xf68b, 0xe6f9, 0xc65a };   /* bright: the clock, older notifications */
 static const u16 C_MID[THEMES]  = { 0x5bf7, 0xc30b, 0x5c8a, 0xbd08, 0xacf1, 0x8c93 };   /* calm: labels, tabs, system lines */
 static const u16 C_DIM[THEMES]  = { 0x328f, 0x9289, 0x3b06, 0x8366, 0x6b2b, 0x5b0d };   /* quiet: older system lines, headers of the log */
-static const u16 C_HEAD[THEMES] = { 0xe60f, 0xe60f, 0xe6b5, 0xe288, 0xe206, 0xe206 };   /* the chapter title */
-static const u16 C_RULE[THEMES] = { 0xb449, 0x98e3, 0x3b06, 0x8366, 0x98e3, 0x8c93 };   /* the divider */
+static const u16 FACE_INK[THEMES] = { 0x74ff, 0xfbae, 0xedea, 0x6ed9, 0xd5b0, 0xc5f5 };
+#define PAPER 0x0041
+#define WHITE_INK 0xf77c
+#define MUTED 0x9cf4
+#define DIVIDER 0x31c7
+/* Coordinates in the approved 256 x 402 layouts. */
+typedef struct { u8 hx, hy, dx, dy, bx, by, centered; } Layout;
+static const Layout LAYOUT[THEMES] = {
+    {49,54,16,199,181,18,0}, {90,57,21,200,185,18,0},
+    {52,142,14,58,182,59,0}, {69,56,0,200,183,18,1},
+    {62,147,16,64,183,18,0}, {58,54,0,202,183,18,1},
+};
 #define C_BRASS 0xb449
 #define C_BRASSD 0x5a24
 #define C_KEYBG 0x0840
@@ -69,22 +71,6 @@ static const u16 C_RULE[THEMES] = { 0xb449, 0x98e3, 0x3b06, 0x8366, 0x98e3, 0x8c
 static const u8 PRESET_MIN[6] = { 0, 1, 3, 5, 10, 25 };
 static const char *const MONTHS[12] = { "Jan.", "Feb.", "Mar.", "Apr.", "May", "Jun.", "Jul.", "Aug.", "Sep.", "Oct.", "Nov.", "Dec." };
 
-/* a 10 x 10 skull for the battery gauge (lv_img_dsc_t: cf 5 = LV_IMG_CF_TRUE_COLOR_ALPHA, RGB565 little endian + alpha, like the toolkit's own app-list icon) */
-static const u8 SKULL_PX[300] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00,
-    0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff,
-    0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff,
-    0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff,
-    0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff,
-    0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x49, 0xb4, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-};
-typedef struct { u32 header, size; const void *data; } ImgDsc;
-static const ImgDsc SKULL_IMG = { 5u | 10u << 10 | 10u << 21, sizeof SKULL_PX, SKULL_PX };
-
 /* ================= pixel fonts ================= */
 /* lv_font_t and lv_font_glyph_dsc_t of the LVGL 8.3 in R390XXU0AZA3 (LV_USE_LARGE_COORD; lv_font_get_glyph_dsc_fmt_txt 0x2c288d70 writes the glyph fields) */
 typedef struct VFont VFont;
@@ -98,7 +84,7 @@ struct VFont {
 typedef char vfont_is_32_bytes[sizeof(VFont) == 32 ? 1 : -1];
 #endif
 #define PF_BMP 96                                                               /* the largest glyph: PF_CLOCK doubled, 22 x 28 dots */
-typedef struct { VFont f; const PFont *pf; u8 scale, hangul, pad[2]; u8 bmp[PF_BMP]; } PixFont;
+typedef struct { VFont f; const PFont *pf; u8 scale, hangul, narrow, pad; u8 bmp[PF_BMP]; } PixFont;   /* narrow: '.' and ' ' take half a cell */
 
 /* the 11 rows of a Hangul syllable or jamo from the two-half table of fonts.h (scripts/gen_fit3_hangul.py decode() is the same) */
 static int hg_rows(u32 cp, u16 *r) {
@@ -128,6 +114,7 @@ static int pf_glyph(const VFont *f, VGlyph *g, u32 letter, u32 next) {
     } else {
         const PFont *pf = p->pf;
         g->adv_w = (u16)(pf->w * s); g->box_w = (u16)(pf->w * s); g->box_h = (u16)(pf->h * s); g->ofs_x = 0; g->ofs_y = (short)(-(i32)(pf->h - pf->base) * (i32)s);
+        if (p->narrow && (letter == '.' || letter == ' ')) { g->adv_w = (u16)(pf->w * s / 2); g->ofs_x = (short)(-(i32)(pf->w * s / 4)); }   /* the dot of the cell is in its middle */
     }
     g->flags = (u8)((g->flags & ~31u) | 1u);                                    /* 1 bpp, not a placeholder */
     return 1;
@@ -148,8 +135,8 @@ static const u8 *pf_bitmap(const VFont *f, u32 letter) {
             }
     return p->bmp;
 }
-static const void *pf_init(PixFont *p, const PFont *pf, u32 scale, int hangul) {
-    fill8(p, 0, sizeof *p); p->pf = pf; p->scale = (u8)scale; p->hangul = (u8)hangul;
+static const void *pf_init(PixFont *p, const PFont *pf, u32 scale, int hangul, int narrow) {
+    fill8(p, 0, sizeof *p); p->pf = pf; p->scale = (u8)scale; p->hangul = (u8)hangul; p->narrow = (u8)narrow;
     i32 asc = pf->base, desc = pf->h - pf->base;
     if (hangul) { if (asc < 9) asc = 9; if (desc < 2) desc = 2; }
     p->f.glyph = pf_glyph; p->f.bitmap = pf_bitmap;
@@ -167,11 +154,11 @@ typedef struct {
     u32 ch_ms, ch_ref, now, last_buzz, last_scan, dirty_t;
     u32 seen[SEEN], seen_n; u8 *rec;
     char tmp[128], vox_hm[6];
-    lv_obj_t *head, *helm, *date, *clock, *sec, *ampm, *rite, *bat_fill, *pct, *rule, *voxhdr, *row[ROWS], *logpad;
+    lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *rule, *logtitle, *voxhdr, *row[ROWS], *logpad;
     lv_obj_t *tab[3], *tab_lab[3], *big, *sub, *key[2], *key_lab[2], *fx;
     lv_timer_t *timer;
     u8 fx_kind, fx_i, fx_n, spin_i; u32 fx_t, fx_ms, spin_t; u8 spinning, pad2[3];
-    char c_date[20], c_clock[8], c_sec[6], c_ampm[4], c_pct[6], c_vox[32], c_rite[20], c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
+    char c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
     PixFont f_clock2, f_pct, f_small2, f_label, f_tab, f_log;
 } Face;
 
@@ -215,7 +202,7 @@ static void anim_step(Face *s) {
     if (s->spinning && s->now - s->spin_t >= SPIN_MS) {
         s->spin_t = s->now; s->spin_i = (u8)((s->spin_i + 1) % SPIN_FRAMES);
         img_file(s->helm, 'h', s->theme, s->spin_i);
-        if (!s->spin_i) s->spinning = 0;                                        /* one turn, back to the front */
+        if (!s->spin_i) s->spinning = 0;                                        /* one turn, back to the selected layout's resting view */
     }
 }
 
@@ -244,24 +231,41 @@ static void scan_notices(Face *s, int announce) {
 }
 
 /* ================= drawing ================= */
+static void place_clock(Face *s) {
+    const Layout *l = &LAYOUT[s->theme];
+    int width = 8 * PF_CLOCK.w * 2;
+    int x = l->centered ? (SCREEN_W-width-(s->clock12 ? 24 : 0))/2 : l->dx;
+    lv_obj_set_pos(s->clock, x, l->dy+25);
+    lv_obj_set_pos(s->ampm, x+width+6, l->dy+38);
+}
 static void apply_theme(Face *s) {
-    u32 t = s->theme; char b[40], *p;
-    p = put(b, "+++ "); p = put(p, CH_NAME[t]); put(p, " +++"); lv_label_set_text(s->head, b);
-    set_text_color(s->head, C_HEAD[t]); set_text_color(s->date, C_MID[t]); set_text_color(s->clock, C_FG[t]); set_text_color(s->sec, C_MID[t]);
-    set_text_color(s->ampm, C_MID[t]); set_text_color(s->pct, C_FG[t]); set_bg_color(s->bat_fill, C_FG[t]); set_bg_color(s->rule, C_RULE[t]);
-    set_text_color(s->voxhdr, C_DIM[t]); set_text_color(s->big, C_FG[t]); set_text_color(s->sub, C_MID[t]);
-    for (int i = 0; i < 2; i++) set_text_color(s->key_lab[i], C_FG[t]);
+    u32 t = s->theme;
+    const Layout *l = &LAYOUT[t];
+    lv_label_set_text(s->head, HELMET_NAME[t]); /* also readable in a build without artwork */
+    set_text_color(s->head, FACE_INK[t]);
+    img_file(s->plate, 'p', t, 0);
+    lv_obj_set_pos(s->helm, l->hx, l->hy);
+    lv_obj_set_pos(s->date, l->dx, l->dy);
+    lv_obj_set_width(s->date, l->centered ? SCREEN_W : 162);
+    set_text_align(s->date, l->centered ? ALIGN_CENTER : ALIGN_LEFT);
+    lv_obj_set_pos(s->battery, l->bx, l->by+2);
+    lv_obj_set_pos(s->pct, l->bx+24, l->by);
+    set_border_color(s->battery, FACE_INK[t]); set_bg_color(s->bat_fill, FACE_INK[t]);
+    set_text_color(s->logtitle, FACE_INK[t]); set_bg_color(s->rule, FACE_INK[t]); set_text_color(s->ampm, FACE_INK[t]);
+    set_text_color(s->big, WHITE_INK); set_text_color(s->sub, MUTED);
+    for (int i=0; i<2; i++) set_text_color(s->key_lab[i], FACE_INK[t]);
     img_file(s->helm, 'h', t, s->spinning ? s->spin_i : 0);
 }
 static void style_tabs(Face *s) {
     u32 t = s->theme;
     for (int i = 0; i < 3; i++) {
         int a = i == s->mode;
-        set_border_width(s->tab[i], a ? 2 : 1); set_border_color(s->tab[i], a ? C_BRASS : C_BRASSD);
-        set_text_color(s->tab_lab[i], a ? C_ACC[t] : C_MID[t]);
+        set_border_width(s->tab[i], 1); set_border_color(s->tab[i], a ? FACE_INK[t] : DIVIDER);
+        set_bg_color(s->tab[i], a ? FACE_INK[t] : PAPER);
+        set_text_color(s->tab_lab[i], a ? PAPER : MUTED);
     }
     int vox = s->mode == 0;
-    show(s->voxhdr, vox); show(s->logpad, vox);
+    show(s->logtitle, vox); show(s->voxhdr, vox); show(s->logpad, vox);
     for (int r = 0; r < ROWS; r++) show(s->row[r], vox);
     show(s->big, !vox); show(s->sub, !vox); show(s->key[0], !vox); show(s->key[1], !vox);
     if (s->mode == 1) { lv_label_set_text(s->key_lab[0], s->ch_run ? "STOP" : "GO"); lv_label_set_text(s->key_lab[1], "SET"); }
@@ -274,23 +278,27 @@ static void render(Face *s) {
     int ok = h < 24u && mi < 60u && se < 60u;
     if (ok && mo - 1u < 12u && d - 1u < 31u) {
         if (SYS_LANG == LANG_KO) { p = putn(b, y, 4); p = put(p, ". "); p = put2(p, mo); p = put(p, ". "); put2(p, d); }
-        else { p = put(b, MONTHS[mo - 1]); p = put(p, " "); p = put2(p, d); p = put(p, ". "); putn(p, y, 4); }
+        else { p = put(b, MONTHS[mo - 1]); p = put(p, " "); p = putn(p, d, 1); p = put(p, ". "); putn(p, y, 4); }
     } else put(b, "----. --. --");
     TXT(s->date, s->c_date, b);
     if (ok) {
         u32 hh = s->clock12 ? (h % 12u ? h % 12u : 12u) : h;
-        p = put2(b, hh); p = put(p, ":"); put2(p, mi); TXT(s->clock, s->c_clock, b);
-        p = put(b, ":"); put2(p, se); TXT(s->sec, s->c_sec, b);
+        p = put2(b, hh); p = put(p, ":"); p = put2(p, mi); p = put(p, ":"); put2(p, se);
+        TXT(s->clock, s->c_clock, b);
         TXT(s->ampm, s->c_ampm, s->clock12 ? (h < 12u ? "AM" : "PM") : "");
-    } else { TXT(s->clock, s->c_clock, "--:--"); TXT(s->sec, s->c_sec, ":--"); }
-    TXT(s->rite, s->c_rite, s->clock12 ? "CHRONO-RITE 12H" : "CHRONO-RITE 24H");
+    } else { TXT(s->clock, s->c_clock, "--:--:--"); TXT(s->ampm, s->c_ampm, ""); }
 
     u32 bat = battery_percent_get(); if (bat > 100u) bat = 0;
-    lv_obj_set_size(s->bat_fill, (i32)(126u * bat / 100u), 8);
+    lv_obj_set_size(s->bat_fill, (i32)(16u * bat / 100u), 6);
     p = putn(b, bat, 1); put(p, "%"); TXT(s->pct, s->c_pct, b);
 
     if (s->mode == 0) {
-        p = put(b, "+++ VOX-CAST "); p = put(p, s->vox_hm[0] ? s->vox_hm : "--:--"); put(p, " +++"); TXT(s->voxhdr, s->c_vox, b);
+        if (s->clock12 && s->vox_hm[0]) {
+            u32 hour = (s->vox_hm[0]-'0')*10u + s->vox_hm[1]-'0';
+            p = put2(b, hour % 12u ? hour % 12u : 12u);
+            p = put(p, s->vox_hm+2); put(p, hour < 12 ? " AM" : " PM");
+        } else put(b, s->vox_hm[0] ? s->vox_hm : "--:--");
+        TXT(s->voxhdr, s->c_vox, b);
         for (u32 r = 0; r < ROWS; r++) {
             lv_obj_t *lab = s->row[r];
             if (r < ROWS - 1) {
@@ -298,11 +306,11 @@ static void render(Face *s) {
                 if (idx < 0) { TXT(lab, s->c_row[r], ""); continue; }
                 const Line *l = &s->hist[(u32)idx % (ROWS - 1)];
                 int old = r + 2 < ROWS;                                        /* not the newest history line: one step quieter */
-                TXT(lab, s->c_row[r], l->t); set_text_color(lab, l->accent ? (old ? C_FG[t] : C_ACC[t]) : (old ? C_DIM[t] : C_MID[t]));
+                TXT(lab, s->c_row[r], l->t); set_text_color(lab, l->accent ? (old ? MUTED : WHITE_INK) : (old ? MUTED : FACE_INK[t]));
             } else if (s->typing) {
                 char lb[TX_LINE_BYTES + 2]; mcopy(lb, s->cur.t, s->cur_len); lb[s->cur_len] = '_'; lb[s->cur_len + 1] = 0;
-                TXT(lab, s->c_row[r], lb); set_text_color(lab, s->cur.accent ? C_ACC[t] : C_MID[t]);
-            } else { TXT(lab, s->c_row[r], ((s->now / 500) & 1) ? "> _" : "> "); set_text_color(lab, C_MID[t]); }
+                TXT(lab, s->c_row[r], lb); set_text_color(lab, s->cur.accent ? WHITE_INK : FACE_INK[t]);
+            } else { TXT(lab, s->c_row[r], ((s->now / 500) & 1) ? "> _" : "> "); set_text_color(lab, MUTED); }
         }
     } else if (s->mode == 1) {
         u32 ms = s->ch_ms + (s->ch_run ? s->now - s->ch_ref : 0), pm = PRESET_MIN[s->ch_preset], target = pm * 60000u;
@@ -339,7 +347,7 @@ static void on_key(lv_event_t *e) {
 static void on_clock(lv_event_t *e) {                                           /* tap the time: 12 h <-> 24 h */
     Face *s = (Face *)lv_event_get_user_data(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;
-    s->clock12 ^= 1; s->now = lv_tick_get(); buzz(s, 1); settings_save(s); render(s);
+    s->clock12 ^= 1; s->now = lv_tick_get(); buzz(s, 1); settings_save(s); place_clock(s); render(s);
 }
 static void on_helm(lv_event_t *e) {
     Face *s = (Face *)lv_event_get_user_data(e);
@@ -383,47 +391,45 @@ static Face *face_create(lv_obj_t *root) {
     fill8(s, 0, sizeof(Face));
     s->rec = (u8 *)app_malloc(NOTICE_REC_SIZE);
     s->now = lv_tick_get(); settings_load(s);
-    const void *F_CLOCK2 = pf_init(&s->f_clock2, &PF_CLOCK, 2, 0), *F_PCT = pf_init(&s->f_pct, &PF_CLOCK, 1, 0), *F_SMALL2 = pf_init(&s->f_small2, &PF_SMALL, 2, 0);
-    const void *F_LABEL = pf_init(&s->f_label, &PF_LABEL, 1, 0), *F_TAB = pf_init(&s->f_tab, &PF_TAB, 1, 0), *F_LOG = pf_init(&s->f_log, &PF_LOG, 2, 1);
+    const void *F_CLOCK2 = pf_init(&s->f_clock2, &PF_CLOCK, 2, 0, 0), *F_PCT = pf_init(&s->f_pct, &PF_CLOCK, 1, 0, 0), *F_SMALL2 = pf_init(&s->f_small2, &PF_SMALL, 2, 0, 1);
+    const void *F_LABEL = pf_init(&s->f_label, &PF_LABEL, 1, 0, 1), *F_TAB = pf_init(&s->f_tab, &PF_TAB, 1, 0, 0), *F_LOG = pf_init(&s->f_log, &PF_LOG, 1, 1, 0);
 
-    set_bg_color(root, C_BLACK); set_bg_opa(root, 255);
-    lv_obj_t *fr = frame_box(root, 3, 3, SCREEN_W - 6, SCREEN_H - 6, C_BRASSD, 2); set_bg_opa(fr, 0);
-    static const short CX[4] = { 0, SCREEN_W - 8, 0, SCREEN_W - 8 }, CY[4] = { 0, 0, SCREEN_H - 8, SCREEN_H - 8 };
-    for (int i = 0; i < 4; i++) mk_box(root, CX[i], CY[i], 8, 8, 0, C_BRASS);
-    s->head = mk_text(root, 12, 8, 180, F_LABEL, 0xffff, ALIGN_LEFT, "");
-    s->helm = lv_img_create(root); lv_obj_set_pos(s->helm, SCREEN_W - 70, 10); lv_obj_add_flag(s->helm, FL_CLICKABLE);
+    set_bg_color(root, PAPER); set_bg_opa(root, 255);
+    s->head = mk_text(root, 14, 15, 170, F_TAB, WHITE_INK, ALIGN_LEFT, "");
+    s->plate = lv_img_create(root); lv_obj_set_pos(s->plate, 0, 0);
+    lv_obj_clear_flag(s->plate, FL_CLICKABLE);
+    s->helm = lv_img_create(root); lv_obj_add_flag(s->helm, FL_CLICKABLE);
     lv_obj_add_event_cb(s->helm, on_helm, 0, s);
-    s->date = mk_text(root, 10, 28, 184, F_SMALL2, 0xffff, ALIGN_LEFT, "");     /* "Dec. 11. 2026": 13 x 14 px */
-    s->clock = mk_text(root, 12, 52, 112, F_CLOCK2, 0xffff, ALIGN_LEFT, "");
+    s->date = mk_text(root, 0, 0, 162, F_SMALL2, MUTED, ALIGN_LEFT, "");
+    s->clock = mk_text(root, 0, 0, 8*PF_CLOCK.w*2+1, F_CLOCK2, WHITE_INK, ALIGN_LEFT, "");
+    s->ampm = mk_text(root, 0, 0, 20, F_LABEL, WHITE_INK, ALIGN_LEFT, "");
     lv_obj_add_flag(s->clock, FL_CLICKABLE); lv_obj_add_event_cb(s->clock, on_clock, 0, s);
-    s->sec = mk_text(root, 126, 62, 44, F_SMALL2, 0xffff, ALIGN_LEFT, "");
-    s->ampm = mk_text(root, 172, 70, 24, F_LABEL, 0xffff, ALIGN_LEFT, "");
-    s->rite = mk_text(root, 14, 98, 160, F_LABEL, C_BRASS, ALIGN_LEFT, "");
-    lv_obj_t *sk = lv_img_create(root); lv_obj_set_pos(sk, 14, 119); lv_img_set_src(sk, &SKULL_IMG);
-    lv_obj_t *bb = frame_box(root, 28, 118, 130, 12, C_BRASS, 1); (void)bb;
-    s->bat_fill = mk_box(root, 30, 120, 1, 8, 0, 0xffff);
-    s->pct = mk_text(root, 166, 114, 70, F_PCT, 0xffff, ALIGN_LEFT, "");
-    s->rule = mk_box(root, 10, 142, SCREEN_W - 20, 4, 0, 0xffff);
-    s->voxhdr = mk_text(root, 16, 152, 228, F_LABEL, 0xffff, ALIGN_LEFT, "");
-    for (int r = 0; r < ROWS; r++) s->row[r] = mk_text(root, 16, 174 + 32 * r, 230, F_LOG, 0xffff, ALIGN_LEFT, "");
-    s->logpad = mk_box(root, 10, 150, SCREEN_W - 20, 196, 0, C_BLACK); set_bg_opa(s->logpad, 0);
+    lv_obj_add_flag(s->ampm, FL_CLICKABLE); lv_obj_add_event_cb(s->ampm, on_clock, 0, s);
+    s->battery = frame_box(root, 0, 0, 20, 10, WHITE_INK, 1);
+    s->bat_fill = mk_box(s->battery, 1, 1, 1, 6, 0, WHITE_INK);
+    s->pct = mk_text(root, 0, 0, 49, F_PCT, WHITE_INK, ALIGN_LEFT, "");
+    s->rule = mk_box(root, 14, 283, 228, 1, 0, WHITE_INK);
+    s->logtitle = mk_text(root, 15, 287, 80, F_LABEL, WHITE_INK, ALIGN_LEFT, "VOX");
+    s->voxhdr = mk_text(root, 143, 287, 98, F_LABEL, MUTED, ALIGN_RIGHT, "");
+    for (int r=0; r<ROWS; r++) s->row[r] = mk_text(root, 15, 302+13*r, 228, F_LOG, WHITE_INK, ALIGN_LEFT, "");
+    s->logpad = mk_box(root, 10, 284, SCREEN_W - 20, 73, 0, C_BLACK); set_bg_opa(s->logpad, 0);
     lv_obj_add_flag(s->logpad, FL_CLICKABLE); lv_obj_add_event_cb(s->logpad, on_log, 0, s);
-    s->big = mk_text(root, 0, 186, SCREEN_W, F_CLOCK2, 0xffff, ALIGN_CENTER, "");
-    s->sub = mk_text(root, 0, 236, SCREEN_W, F_LABEL, 0xffff, ALIGN_CENTER, "");
+    s->big = mk_text(root, 8, 287, 116, F_CLOCK2, 0xffff, ALIGN_CENTER, "");
+    s->sub = mk_text(root, 8, 322, 116, F_LABEL, 0xffff, ALIGN_CENTER, "");
     for (int i = 0; i < 2; i++) {
-        s->key[i] = frame_box(root, 20 + 116 * i, 274, 100, 48, C_BRASS, 1); set_bg_color(s->key[i], C_KEYBG);
-        s->key_lab[i] = mk_text(s->key[i], 0, 15, 100, F_TAB, 0xffff, ALIGN_CENTER, "");
+        s->key[i] = frame_box(root, 129 + 58 * i, 296, 54, 42, C_BRASS, 1); set_bg_color(s->key[i], C_KEYBG);
+        s->key_lab[i] = mk_text(s->key[i], 0, 12, 54, F_TAB, 0xffff, ALIGN_CENTER, "");
         lv_obj_add_event_cb(s->key[i], on_key, 0, s);
     }
     static const char *const TABS[3] = { "VOX", "CHRONO", "TALLY" };
     for (int i = 0; i < 3; i++) {
-        s->tab[i] = frame_box(root, 6 + 82 * i, SCREEN_H - 50, 78, 40, C_BRASSD, 1); set_bg_color(s->tab[i], C_KEYBG);
-        s->tab_lab[i] = mk_text(s->tab[i], 0, 11, 78, F_TAB, 0xffff, ALIGN_CENTER, TABS[i]);
+        s->tab[i] = frame_box(root, 13 + 77 * i, 362, 72, 29, C_BRASSD, 1); set_bg_color(s->tab[i], C_KEYBG);
+        s->tab_lab[i] = mk_text(s->tab[i], 0, 5, 72, F_TAB, 0xffff, ALIGN_CENTER, TABS[i]);
         lv_obj_add_event_cb(s->tab[i], on_tab, 0, s);
     }
     s->fx = lv_img_create(root); lv_obj_set_pos(s->fx, 0, 0); show(s->fx, 0);   /* last: on top of everything */
 
-    apply_theme(s); style_tabs(s);
+    apply_theme(s); place_clock(s); style_tabs(s);
     tx_wrap(&s->q, "VOX LINK UP", 0);
     scan_notices(s, 0); s->last_scan = s->now;
     if (s->now < FX_BOOT_UNTIL) fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
@@ -437,7 +443,7 @@ static Face *face_create(lv_obj_t *root) {
 static void face_run(Face *s, int on) {
     if (!s || !s->timer) return;
     if (on) { s->now = lv_tick_get(); lv_timer_resume(s->timer); wm_set_screen_off_disabled(s->keep_on); }
-    else { lv_timer_pause(s->timer); wm_set_screen_off_disabled(0); }
+    else { lv_timer_pause(s->timer); if (s->dirty) settings_save(s); wm_set_screen_off_disabled(0); }
 }
 /* the face comes back to the screen: the RITES menu may have changed the settings; the helmet turns once */
 static void face_enter(Face *s) {
@@ -445,7 +451,7 @@ static void face_enter(Face *s) {
     u8 th = s->theme; settings_load(s);
     s->now = lv_tick_get();
     if (th != s->theme) { apply_theme(s); style_tabs(s); }
-    spin_start(s); render(s);
+    place_clock(s); spin_start(s); render(s);
 }
 static void face_destroy(Face *s) {
     if (!s) return;

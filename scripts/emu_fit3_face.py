@@ -3,11 +3,11 @@
 """emu_fit3_face.py: runs the firmware-mode watch face (fit3/fw/face.c) of a package built from your stock R390XXU0AZA3 in the fit3-toolkit emulator (the firmware's
 own LVGL) and checks what it draws:
   - the boot animation: its frames are read from /nand/system/image in order and the screen shows one pixel for pixel
-  - the chapter helmet turns once (16 frames in order, back to the front)
-  - the dossier: chapter title, the date in the Korean form (system language 28), the time, the battery
+  - the helmet turns once (16 frames in order, back to the front)
+  - the dossier: helmet title, the date in the Korean form (system language 28), the time, the battery
   - a Hangul notification: the incoming-transmission animation, the log rows wrapped between words, every Hangul character of both lines found on screen pixel for
-    pixel (Fusion Pixel 12px Monospaced KR at twice its size, fit3/fw/fonts.h) in the colour of its line
-  - a tap on the time switches to 12 h (AM/PM, CHRONO-RITE 12H); another language gives "Dec. 11. 2026"; the CHRONO and TALLY tabs
+    pixel (Fusion Pixel 12px Monospaced KR at native size, fit3/fw/fonts.h) in the colour of its line
+  - a tap on the time switches to 12 h (AM/PM); another language gives "Dec. 10. 2026"; the CHRONO and TALLY tabs
 Writes pictures of the screen into outdir.
 
     FIT3_TOOLKIT=~/src/fit3-toolkit ~/src/fit3-toolkit/local/venv/bin/python -I scripts/emu_fit3_face.py stock-aza3.bin [outdir]     # make fit3-fw-emu STOCK=...
@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 WF_CREATE = 0x2c1dc250                                             # window 0x02 create (patched: b.w to home_create)
 TIMER_HANDLER, INVALIDATE = 0x2c28a46c, 0x2c2782a8
 SYS_LANG = 0x200fafe0
-ACC0, FG0 = 0xd73f, 0x857e                                         # Ultramarines: C_ACC (the newest notification line), C_FG (an older one)
+ACC0, FG0 = 0xf77c, 0x9cf4                                         # newest and older notification ink
 TITLE, TEXT = "엄마", "밥 먹었니? 똠얌꿍 뷁 ㅋㅋ ok"                   # 똠 and 뷁 are not in KS X 1001: only a font with all 11,172 syllables has them
 LINES = ["엄마: 밥 먹었니?", "똠얌꿍 뷁 ㅋㅋ OK"]                       # fit3/fw/text.h: 228 px a row, Latin 14 px, Hangul 24 px; 똠얌꿍 goes whole to the next row
 
@@ -31,7 +31,7 @@ LINES = ["엄마: 밥 먹었니?", "똠얌꿍 뷁 ㅋㅋ OK"]                   
 def sh(*a): return subprocess.run(a, check=True, capture_output=True, text=True).stdout
 
 
-def find(fb, mask, color, W=256, y0=150, y1=350):
+def find(fb, mask, color, W=256, y0=300, y1=357):
     """(x, y) where the screen shows exactly `mask` in `color` (and nothing of that colour around it in the box), or None"""
     px = lambda x, y: fb[(y * W + x) * 2] | fb[(y * W + x) * 2 + 1] << 8
     h, w = len(mask), len(mask[0]); on = [(x, y) for y in range(h) for x in range(w) if mask[y][x]]; x0, yy0 = on[0]
@@ -57,7 +57,7 @@ def main(argv):
     HG = gen_fit3_hangul.build(gen_fit3_hangul.render(gen_fit3_fonts.FUSION))
     def mask(cp):
         rows = gen_fit3_hangul.decode(HG, cp)
-        return [[(rows[y // 2] >> (11 - x // 2)) & 1 for x in range(24)] for y in range(22)]
+        return [[(rows[y] >> (11 - x)) & 1 for x in range(12)] for y in range(11)]
     work = tempfile.mkdtemp(prefix="dw_emu_"); os.makedirs(out, exist_ok=True)
     pkg = os.path.join(work, "fw.bin")
     sh("python3", "-I", os.path.join(ROOT, "scripts", "build_fit3_fw.py"), stock, pkg)              # the system python3: the build needs numpy and Pillow
@@ -70,6 +70,15 @@ def main(argv):
     s = Screen(img, files); e = s.e; s.seed_txt()
     # memset of the firmware is a veneer into the chip's ROM (0x2c2bd8f8 -> 0x002c2b6d), which the emulator does not have (it returns at once and leaves the memory
     # as it was): LVGL's label drawing then reads garbage. On the watch the ROM is there.
+    # Screen supplies artwork via LVGL. Reuse the emulator rig's file stubs
+    # for the separate settings store used by the face and RITES menu.
+    from rig import Rig
+    from types import SimpleNamespace
+    from functools import partial
+    saves = SimpleNamespace(e=e, files={}, writes=[])
+    for address, handler in ((0x2c0c575c,Rig._fopen), (0x2c142dcc,Rig._fread),
+                             (0x2c142ee0,Rig._fwrite), (0x2c142c24,Rig._fclose)):
+        e.hook(address, partial(handler, saves))
     def memset(em):
         if em.arg(2): e.write(em.arg(0), bytes([em.arg(1) & 0xff]) * em.arg(2))
         return em.arg(0)
@@ -89,7 +98,8 @@ def main(argv):
         return 0
     e.hook(0x2c0ed1f8, fetch_notice)
     e.hook(0x2c0eacd8, lambda em: 87)                                           # battery %
-    def rtc(em): e.write(em.arg(0), b"".join(v.to_bytes(4, "little") for v in (0, 30, 15, 9, 11, 12, 2026, 4, 0, 0, 0, 0))); return 0
+    state["hour"] = 21
+    def rtc(em): e.write(em.arg(0), b"".join(v.to_bytes(4, "little") for v in (0, 30, 15, state["hour"], 10, 12, 2026, 4, 0, 0, 0, 0))); return 0
     e.hook(0x2c0cb8f4, rtc)                                                     # 2026-12-11 09:15:30
     for a in (0x2c224d60, 0x2c224f2c): e.hook(a, lambda em: 0)                  # screen-off policy, keep-alive
     e.write(SYS_LANG, bytes([28]))                                              # Korean
@@ -110,6 +120,7 @@ def main(argv):
         s.png(os.path.join(out, label + ".png"), 2)
 
     scr = e.call(WF_CREATE, 0, 0, 0, 0, max_insns=400_000_000)
+    e.w32(0x200fb4e4 + 2*0x30 + 0x10, scr)
     s.show(scr)                                                                  # (runs 12 timer rounds)
     run(2); frame_check("dw_b0", "boot")
     run(30)
@@ -118,7 +129,7 @@ def main(argv):
     hs = [n for n in opened if n.startswith("dw_h0")]; hu = list(dict.fromkeys(hs))
     check(hu == [hname(0, i) for i in range(HELM_FRAMES)] and hs[-1] == hname(0, 0), "helmet: %d frames, one turn back to the front (last %s)" % (len(hu), hs[-1] if hs else "-"))
     L = set(labels().values())
-    for t in ("+++ ULTRAMARINES +++", "2026. 12. 11", "09:15", ":30", "CHRONO-RITE 24H", "87%", "+++ VOX-CAST --:-- +++"): check(t in L, "label %r" % t)
+    for t in ("ASSAULT", "2026. 12. 10", "21:15:30", "87%", "--:--"): check(t in L, "label %r" % t)
     redraw(); s.png(os.path.join(out, "face.png"), 2)
 
     state["notice"] = True; n0 = len(opened)
@@ -132,25 +143,57 @@ def main(argv):
     redraw(); s.png(os.path.join(out, "notification.png"), 2)
     L = set(labels().values())
     for t in LINES: check(t in L, "log row %r (rows: %r)" % (t, [x for x in L if "엄마" in x or "뷁" in x]))
-    check("+++ VOX-CAST 09:15 +++" in L, "the log header has the time of the notification")
+    check("21:15" in L, "the log header has the time of the notification")
     for line, color in ((LINES[0], FG0), (LINES[1], ACC0)):                       # the first line is now the older one (FG), the second the newest (ACC)
         for ch in line:
             if not gen_fit3_hangul.S0 <= ord(ch) < gen_fit3_hangul.S0 + 11172: continue
             at = find(s.fb, mask(ord(ch)), color)
             check(at, "%s (U+%04X) drawn pixel for pixel in %#06x%s" % (ch, ord(ch), color, " at %d,%d" % at if at else ""))
 
-    click(by_text("09:15")); run(2)
+    click(by_text("21:15:30")); run(2)
     L = set(labels().values())
-    check("AM" in L and "CHRONO-RITE 12H" in L, "a tap on the time: 12 h (AM, CHRONO-RITE 12H)")
+    check("PM" in L and "09:15:30" in L, "clock tap changes 21:15:30 to 09:15:30 PM")
     e.write(SYS_LANG, bytes([7])); run(2)                                       # language_en_rUS
-    check("Dec. 11. 2026" in set(labels().values()), "another system language: Dec. 11. 2026")
+    check("Dec. 10. 2026" in set(labels().values()), "another system language: Dec. 10. 2026")
     redraw(); s.png(os.path.join(out, "face-en-12h.png"), 2)
     tab = lambda t: next(o for o, x in labels().items() if x == t)
-    click(e.u32(tab("CHRONO") + 4) if False else [o for o in walk(scr) if tab("CHRONO") in children(e, o)][0]); run(2)
+    click(next(o for o in walk(scr) if tab("CHRONO") in children(e, o))); run(2)
     L = set(labels().values()); check("00:00" in L and "STOPWATCH" in L and "GO" in L, "CHRONO tab: 00:00, STOPWATCH, GO")
     redraw(); s.png(os.path.join(out, "chrono.png"), 2)
     click([o for o in walk(scr) if tab("TALLY") in children(e, o)][0]); run(2)
     L = set(labels().values()); check("0000" in L and "+1" in L, "TALLY tab: 0000, +1")
+    for hour, period in ((0, "AM"), (12, "PM")):
+        state["hour"] = hour; run(2)
+        check(by_text("12:15:30") and by_text(period), "midnight/noon: 12:15:30 " + period)
+    state["hour"] = 21
+    # Click the actual RITES controls and deliver the home window's entered event.
+    # Keep the watch face active on our emulated display for framebuffer checks.
+    vox_tabs = {o for o, text in labels().items() if text == "VOX"}
+    click(next(o for o in walk(scr) if vox_tabs.intersection(children(e,o))))
+    menu = e.call(0x2c210898, 0, 0, 0, 0, max_insns=400_000_000)
+    def menu_key(text):
+        label = next(o for o in walk(menu) if e.u32(o)==A["label_class"]
+                     and e.cstr(e.call(A["label_get_text"],o))==text)
+        return next(o for o in walk(menu) if label in children(e,o))
+    helmets = ("ASSAULT", "VANGUARD", "HEAVY", "GREY KNIGHT", "STEEL CHAOS", "SKULL")
+    for index in range(6):
+        if index:
+            click(menu_key("HELMET: " + helmets[index-1]))
+        e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000)
+        run(34); redraw()
+        check(by_text(helmets[index]) and by_text("09:15:30") and by_text("PM") and
+              by_text("Dec. 10. 2026"), "return from RITES: " + helmets[index])
+        frame = open(os.path.join(files, hname(index,0)), "rb").read()
+        import struct
+        header, = struct.unpack_from("<I", frame)
+        width, height = (header >> 10) & 2047, header >> 21
+        x, y = ((49,54),(90,57),(52,142),(69,56),(62,147),(58,54))[index]
+        region = b"".join(s.fb[2*((y+j)*256+x):2*((y+j)*256+x+width)] for j in range(height))
+        check(region == frame[4:], "resting helmet at design coordinates: " + helmets[index])
+        s.png(os.path.join(out, "layout-%d.png" % index), 1)
+    click(menu_key("CLOCK: 12H"))
+    e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000); run(2)
+    check(by_text("21:15:30") and not by_text("PM") and by_text("SKULL"), "RITES clock toggle retains helmet")
     print("%d of %d checks passed" % (sum(res), len(res)))
     return 0 if all(res) else 1
 

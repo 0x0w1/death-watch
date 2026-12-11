@@ -2,7 +2,7 @@
 /* home.c: Death Watch firmware loader for the Galaxy Fit3 (SM-R390, R390XXU0AZA3 only).
  *
  * Unlike the .f3x app (fit3/vox.c run by the toolkit's Hub), this code is linked into the free flash of the main image and replaces two stock windows:
- *   window 0x02 (watch face) -> the dossier watch face of six chapter themes (fit3/fw/face.c) becomes the home screen
+ *   window 0x02 (watch face) -> the dossier watch face of six helmet styles (fit3/fw/face.c) becomes the home screen
  *   window 0x07 (app list)   -> the RITES menu: the stock apps as a terminal list, plus the home/menu switches
  * scripts/build_fit3_fw.py puts a b.w at the entry of each stock window function (create, post-enter, event, +0x28, destroy) that jumps to the wrappers below, and copies the stock
  * prologue into DW_TRAMP so that the stock function can still be called. That keeps a way back without reflashing:
@@ -187,11 +187,11 @@ static lv_obj_t *mn_key(Menu *m, i32 y, lv_obj_t **lab, void (*cb)(lv_event_t *)
 static void menu_labels(Menu *m) {
     lv_label_set_text(m->l_face, m->cfg.home_stock ? "FACE: STOCK" : "FACE: VOX");
     lv_label_set_text(m->l_menu, m->cfg.menu_stock ? "MENU: STOCK" : "MENU: RITES");
-    char b[32]; put(put(b, "> "), CH_NAME[m->face.theme]); lv_label_set_text(m->l_theme, b);
+    char b[32]; put(put(b, "HELMET: "), HELMET_NAME[m->face.theme]); lv_label_set_text(m->l_theme, b);
     lv_label_set_text(m->l_clock, m->face.clock12 ? "CLOCK: 12H" : "CLOCK: 24H");
     lv_label_set_text(m->l_screen, m->face.keep_on ? "SCREEN: ON" : "SCREEN: AUTO");
 }
-/* the watch face's settings: the chapter, the 12 h clock, the screen kept on. The face reads them when it is shown again. */
+/* the watch face's settings: the helmet, the 12 h clock, the screen kept on. The face reads them when it is shown again. */
 static void on_face_cfg(lv_event_t *e) {
     Menu *m = (Menu *)lv_event_get_user_data(e); lv_obj_t *t = lv_event_get_target(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;

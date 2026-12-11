@@ -313,8 +313,8 @@ class Fx(unittest.TestCase):
         self.assertIn('"P:' + g.DEVICE_DIR + 'dw_"', src)
         h = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen_fit3_helmet.py"), encoding="utf-8").read()
         self.assertEqual(int(re.search(r"^FRAMES = (\d+)", h, re.M).group(1)), int(re.search(r"#define SPIN_FRAMES (\d+)", src).group(1)))
-        names = re.search(r"CHAPTERS = \[([^]]*)\]", h).group(1)
-        self.assertEqual(re.findall(r'"([A-Z ]+)"', names), re.findall(r'"([A-Z ]+)"', re.search(r"CH_NAME\[THEMES\] = \{([^}]*)\}", src).group(1)))
+        names = re.search(r"HELMETS = \[([^]]*)\]", h).group(1)
+        self.assertEqual(re.findall(r'"([A-Z ]+)"', names), re.findall(r'"([A-Z ]+)"', re.search(r"HELMET_NAME\[THEMES\] = \{([^}]*)\}", src).group(1)))
 
 
 CLANG = next((c for c in ("/usr/bin/clang", "/usr/bin/cc", "/usr/bin/gcc") if os.path.exists(c)), None)

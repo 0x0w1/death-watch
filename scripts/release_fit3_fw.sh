@@ -99,7 +99,7 @@ import datetime, hashlib, json, os, sys
 f, tag, commit, dirty, stock, pkg = sys.argv[1:]
 json.dump(dict(version=tag, commit=commit, dirty=bool(dirty), firmware="R390XXU0AZA3", stock_sha256=stock,
                sha256=hashlib.sha256(open(pkg, "rb").read()).hexdigest(), size=os.path.getsize(pkg),
-               languages="en,ko", chapters=["ULTRAMARINES", "BLOOD ANGELS", "DARK ANGELS", "IMPERIAL FISTS", "WHITE SCARS", "DEATHWATCH"],
+               languages="en,ko", helmet_types=["ASSAULT", "VANGUARD", "HEAVY", "GREY KNIGHT", "STEEL CHAOS", "SKULL"],
                crt_animations=True, helmets=True, bluetooth_patches=True, built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
           open(f, "w"), indent=2); open(f, "a").write("\n")
 PY
