@@ -1,21 +1,21 @@
-# Astartes-galaxy-fit — Vox Terminal
+# death-watch — Vox Terminal
 
-갤럭시 워치(Wear OS 4+, One UI Watch)의 기본 홈을 **복스 통신기 / 코지테이터 터미널** 스타일 런처로 바꾸는 개인 팬 프로젝트입니다.
+갤럭시 워치(Wear OS 4+, One UI Watch)의 기본 홈을 워해머 40K **아뎁투스 아스타르테스** 스타일의 복스 통신기·코지테이터 터미널로 바꾸는 개인 팬 프로젝트입니다.
 AMOLED 검정 화면에 고대비 픽셀 폰트가 타자기처럼 한 글자씩 찍히고, 글자마다 8비트 비프음과 15ms 진동이 '삐비비빅' 하고 함께 울립니다.
 
 > 워해머 40,000은 Games Workshop의 상표·IP입니다. 이 저장소는 비공식 팬 프로젝트이고 개인 기기에 사이드로딩하는 용도입니다. 스토어 배포용이 아닙니다.
 
 ## 지원 기기
 
-| 기기 | 지원 |
-| --- | --- |
-| 갤럭시 워치4 이후, Wear OS 4 이상 (API 33+) | ○ 450×450 / 480×480 원형 화면 |
-| 갤럭시 핏 시리즈 | × 핏은 Wear OS가 아닌 삼성 RTOS라 ADB도, 앱 설치도 없습니다 |
+| 기기 | 방식 | 범위 |
+| --- | --- | --- |
+| 갤럭시 워치4 이후, Wear OS 4 이상 (API 33+) | `app/`: ADB로 기본 홈 런처를 교체 | 홈 화면 전체, 비프음과 15ms 진동, 심박, 알림 |
+| 갤럭시 핏3 (SM-R390, 펌웨어 R390XXU0AZA3) | `fit3/`: 비공식 [fit3-toolkit](https://github.com/yksen/fit3-toolkit) Hub에서 도는 `.f3x` 네이티브 앱 | Hub에서 연 동안 전체 화면, 진동(80ms 패턴), 알림. 홈 교체·소리·심박은 안 됩니다. 자세한 내용은 [fit3/README.md](fit3/README.md) |
 
 ## 구조
 
 ```
-Astartes-galaxy-fit/
+death-watch/
 ├─ app/                                   홈 런처 (com.astartes.voxterminal)
 │  └─ src/main/java/com/astartes/voxterminal/
 │     ├─ MainActivity.kt                  HOME 엔트리 · 몰입형 전체 화면 · LockTask · 회전 베젤(onGenericMotionEvent)
@@ -32,9 +32,11 @@ Astartes-galaxy-fit/
 │        ├─ components/CrtOverlay.kt      주사선 · 모서리 브래킷 · 글리치 노이즈
 │        ├─ components/VoxStatusBar.kt    PWR / HR / LNK 상태바
 │        └─ screen/                       TerminalScreen(+ViewModel), RitesScreen(앱 목록)
+├─ fit3/                                  갤럭시 핏3용 .f3x 앱 (vox.c, icon.png, README)
 ├─ watchface/                             (선택) 같은 스타일의 Watch Face Format 워치페이스
 ├─ scripts/deploy_launcher.sh             빌드 → 설치 → 기본 홈 지정 → 권한 부여
 ├─ scripts/restore_stock.sh               순정 홈으로 즉시 복구
+├─ scripts/build_fit3.sh                  핏3 앱을 .f3x로 빌드 (FIT3_TOOLKIT 필요)
 └─ third_party/Galmuri-OFL.txt            폰트 라이선스
 ```
 

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Astartes-galaxy-fit"
+rootProject.name = "death-watch"
 include(":app", ":watchface")
