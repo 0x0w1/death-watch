@@ -233,22 +233,35 @@ except ImportError:
     HAVE_PIL = False
 
 
-@unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-class Hangul(unittest.TestCase):
+FONTS_OK = HAVE_PIL and all(os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "fonts", n))
+                               for n in ("JetBrainsMono.ttf", "fusion-pixel-12px-monospaced-ko.ttf"))
+
+
+@unittest.skipUnless(FONTS_OK, "Pillow or the fonts missing (scripts/fetch_fit3_fonts.sh)")
+class Fonts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import gen_fit3_hangul as g
-        cls.g = g; cls.glyphs = g.render(); cls.t = g.build(cls.glyphs)
+        import gen_fit3_hangul as hg, gen_fit3_fonts as gf
+        cls.hg, cls.gf = hg, gf; cls.glyphs = hg.render(gf.FUSION); cls.t = hg.build(cls.glyphs)
 
-    def test_every_glyph_is_exact(self):
+    def test_every_hangul_glyph_is_exact(self):
         self.assertEqual(len(self.glyphs), 11172 + 51)
-        for cp, rows in self.glyphs.items(): self.assertEqual(self.g.decode(self.t, cp), rows, "U+%04X" % cp)
-        self.assertIsNone(self.g.decode(self.t, 0x41)); self.assertIsNone(self.g.decode(self.t, 0x3164))
+        for cp, rows in self.glyphs.items(): self.assertEqual(self.hg.decode(self.t, cp), rows, "U+%04X" % cp)
+        self.assertIsNone(self.hg.decode(self.t, 0x41)); self.assertIsNone(self.hg.decode(self.t, 0x3164))
+        self.assertLess(self.hg.table_bytes(self.t), 40000); self.assertLessEqual(len(self.t["rows"]), 256)
 
-    def test_fits_the_free_flash_and_the_header_is_current(self):
-        self.assertLess(self.g.table_bytes(self.t), 40000)
-        self.assertLessEqual(len(self.t["rows"]), 256)
-        self.assertEqual(open(self.g.OUT, encoding="utf-8").read(), self.g.emit(self.t), "run scripts/gen_fit3_hangul.py")
+    def test_latin_fonts_hold_what_face_c_draws(self):
+        need = {"PF_CLOCK": "0123456789:% ", "PF_SMALL": "0123456789.: APMJanFebMrApyulgSOctNovDc", "PF_LABEL": "+-:%.[] 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                "PF_TAB": "VOXCHRNTALY+-1 GOSETP", "PF_LOG": "".join(chr(c) for c in range(0x20, 0x7f))}
+        for name, px, w, thr, chars in self.gf.SPECS:
+            for ch in need[name]: self.assertIn(ch, chars, "%s lacks %r" % (name, ch))
+            cw, h, base, cells = self.gf.build_font(px, w, thr, chars)
+            self.assertLessEqual(cw * h * (2 if name in ("PF_CLOCK", "PF_SMALL", "PF_LOG") else 1) ** 2, 96 * 8, name)   # PF_BMP of face.c
+        cw = self.gf.build_font(12, 400, 110, "M")[0]
+        self.assertEqual(cw * 2, 14)                                              # TX_CW_ASCII of text.h
+
+    def test_header_is_current(self):
+        self.assertEqual(open(self.gf.OUT, encoding="utf-8").read(), self.gf.generate()[0], "run scripts/gen_fit3_fonts.py")
 
 
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
@@ -281,23 +294,27 @@ class Fx(unittest.TestCase):
     def test_frames(self):
         import gen_fit3_fx as g, zlib
         a = g.generate()
-        self.assertEqual(len(a), 3 * (g.FX_BOOT + g.FX_NOTE))
-        for t in range(3):
+        self.assertEqual(len(a), len(g.THEMES) * (g.FX_BOOT + g.FX_NOTE))
+        for t in range(len(g.THEMES)):
             for i in range(g.FX_BOOT): self.assertIn(g.name("b", t, i), a)
             for i in range(g.FX_NOTE): self.assertIn(g.name("n", t, i), a)
         for n, b in a.items():
             self.assertEqual(len(b), 4 + 256 * 402 * 2, n)
             self.assertEqual(g.encode(g.decode(b)), b)
         packed = sum(len(zlib.compress(b, 9)) for b in a.values())
-        self.assertTrue(6_700_000 < packed < 8_200_000, packed)                     # with the 3.7 MB of the rest: 10 MiB .. 12 MB
+        self.assertTrue(6_700_000 < packed < 7_900_000, packed)                     # with the 3.8 MB of the rest (and the helmets): 10 MiB .. 12 MB
         self.assertEqual(g.generate()[g.name("n", 2, 3)], a[g.name("n", 2, 3)])     # deterministic
 
-    def test_vox_c_agrees(self):
+    def test_face_c_agrees(self):
         import gen_fit3_fx as g, re
-        src = open(os.path.join(os.path.dirname(fw.SRC), "..", "vox.c"), encoding="utf-8").read()
+        src = open(os.path.join(os.path.dirname(fw.SRC), "face.c"), encoding="utf-8").read()
         self.assertEqual(int(re.search(r"#define FX_BOOT (\d+)", src).group(1)), g.FX_BOOT)
         self.assertEqual(int(re.search(r"#define FX_NOTE (\d+)", src).group(1)), g.FX_NOTE)
         self.assertIn('"P:' + g.DEVICE_DIR + 'dw_"', src)
+        h = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen_fit3_helmet.py"), encoding="utf-8").read()
+        self.assertEqual(int(re.search(r"^FRAMES = (\d+)", h, re.M).group(1)), int(re.search(r"#define SPIN_FRAMES (\d+)", src).group(1)))
+        names = re.search(r"CHAPTERS = \[([^]]*)\]", h).group(1)
+        self.assertEqual(re.findall(r'"([A-Z ]+)"', names), re.findall(r'"([A-Z ]+)"', re.search(r"CH_NAME\[THEMES\] = \{([^}]*)\}", src).group(1)))
 
 
 CLANG = next((c for c in ("/usr/bin/clang", "/usr/bin/cc", "/usr/bin/gcc") if os.path.exists(c)), None)
@@ -305,7 +322,7 @@ CLANG = next((c for c in ("/usr/bin/clang", "/usr/bin/cc", "/usr/bin/gcc") if os
 
 @unittest.skipUnless(HAVE_TK and CLANG, "fit3-toolkit or a C compiler for the PC not found")
 class Wrap(unittest.TestCase):
-    """fit3/vox.c enqueue / ascii_upper (VOX_FW) compiled for the PC: scripts/test_fit3_wrap.c"""
+    """fit3/fw/text.h (tx_convert, tx_wrap) compiled for the PC: scripts/test_fit3_wrap.c"""
     @classmethod
     def setUpClass(cls):
         import subprocess
@@ -322,18 +339,18 @@ class Wrap(unittest.TestCase):
             else: cur.append(ln.split("|", 1)[1])
         return res
 
-    def cols(self, t): return sum(2 if 0xac00 <= ord(c) <= 0xd7a3 or 0x3131 <= ord(c) <= 0x3163 else 1 for c in t)
+    def px(self, t): return sum(24 if 0xac00 <= ord(c) <= 0xd7a3 or 0x3131 <= ord(c) <= 0x3163 else 14 for c in t)
 
     def test_words_stay_whole(self):
-        (a, b, c, d) = self.lines("!엄마\t밥 먹었니? 똠얌꿍 뷁 ㅋㅋ ok", "!Kakao\tHello world this is a long message\nsecond line", ">COGITATOR ONLINE", "!a\nb\t  x  \n\n y")
+        (a, b, c, d) = self.lines("!엄마\t밥 먹었니? 똠얌꿍 뷁 ㅋㅋ ok", "!Kakao\tHello world this is a long message\nsecond line", ">VOX LINK UP", "!a\nb\t  x  \n\n y")
         self.assertEqual(a, ["엄마: 밥 먹었니?", "똠얌꿍 뷁 ㅋㅋ OK"])
-        self.assertEqual(b, ["KAKAO: HELLO WORLD", "THIS IS A LONG", "MESSAGE", "SECOND LINE"])
-        self.assertEqual(c, ["> COGITATOR ONLINE"])
+        self.assertEqual(b, ["KAKAO: HELLO", "WORLD THIS IS A", "LONG MESSAGE", "SECOND LINE"])
+        self.assertEqual(c, ["> VOX LINK UP"])
         self.assertEqual(d, ["A B: X", "Y"])
 
     def test_long_words_are_cut_at_the_line_end(self):
         (a, b) = self.lines("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123", "가나다라마바사아자차카타파하")
-        self.assertEqual(a, ["ABCDEFGHIJKLMNOPQRS", "TUVWXYZ0123"])
+        self.assertEqual(a, ["ABCDEFGHIJKLMNOP", "QRSTUVWXYZ0123"])
         self.assertEqual(b, ["가나다라마바사아자", "차카타파하"])
 
     def test_every_line_fits(self):
@@ -341,7 +358,7 @@ class Wrap(unittest.TestCase):
         rnd = random.Random(3); words = ["가", "한글", "메시지가", "도착했습니다", "OK", "ㅋㅋㅋ", "A" * 25, "뷁" * 12, "x"]
         for _ in range(40):
             msg = "!" + rnd.choice(words) + "\t" + " ".join(rnd.choice(words) + ("\n" if rnd.random() < 0.1 else "") for _ in range(rnd.randrange(1, 14)))
-            for ln in self.lines(msg)[0]: self.assertLessEqual(self.cols(ln), 19, ln)
+            for ln in self.lines(msg)[0]: self.assertLessEqual(self.px(ln), 228, ln)
 
 
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")

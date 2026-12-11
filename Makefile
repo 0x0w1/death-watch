@@ -4,7 +4,7 @@ SDK ?= $(HOME)/Library/Android/sdk
 AVD ?= cogitator-wear
 FIT3_TOOLKIT ?= $(HOME)/src/fit3-toolkit
 
-.PHONY: build deploy kiosk restore watchface emulator fit3 fit3-fw fit3-fw-test fit3-fw-emu fit3-fw-release fit3-hangul
+.PHONY: build deploy kiosk restore watchface emulator fit3 fit3-fw fit3-fw-test fit3-fw-emu fit3-fw-release fit3-fonts
 
 build:      ## APK 빌드 (런처 + 앰비언트 워치페이스)
 	./gradlew assembleDebug
@@ -35,13 +35,14 @@ fit3-fw:    ## 핏3 펌웨어 패키지: 시계 화면·앱 목록을 Death Watc
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) python3 -I scripts/build_fit3_fw.py $(STOCK) build/fit3/deathwatch-fw.bin $(FW_ARGS)
 
-fit3-fw-emu: ## 핏3 펌웨어 모드의 한글 알림을 toolkit 에뮬레이터에서 그려 확인. make fit3-fw-emu STOCK=stock-aza3.bin
+fit3-fw-emu: ## 핏3 펌웨어 모드 시계 화면(챕터·헬멧·애니메이션·한글 알림)을 toolkit 에뮬레이터에서 그려 확인. make fit3-fw-emu STOCK=stock-aza3.bin
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
-	FIT3_TOOLKIT=$(FIT3_TOOLKIT) $(FIT3_TOOLKIT)/local/venv/bin/python -I scripts/emu_fit3_hangul.py $(STOCK)
+	FIT3_TOOLKIT=$(FIT3_TOOLKIT) $(FIT3_TOOLKIT)/local/venv/bin/python -I scripts/emu_fit3_face.py $(STOCK)
 
 fit3-fw-release: ## 태그된 커밋의 핏3 펌웨어 패키지를 만들어 Google Drive(DeathWatch/<태그>)에 올림. make fit3-fw-release STOCK=stock-aza3.bin [REL_ARGS=--build-only]
 	@test -n "$(STOCK)" || { echo "STOCK=<순정 R390XXU0AZA3 패키지> 를 지정하세요"; exit 1; }
 	FIT3_TOOLKIT=$(FIT3_TOOLKIT) scripts/release_fit3_fw.sh $(STOCK) $(REL_ARGS)
 
-fit3-hangul: ## 한글 글꼴 표(fit3/fw/hangul_font.h)를 Galmuri에서 다시 만듦
-	python3 -I scripts/gen_fit3_hangul.py
+fit3-fonts: ## 픽셀 글꼴 표(fit3/fw/fonts.h)를 JetBrains Mono·Fusion Pixel에서 다시 만듦 (글꼴은 고정된 주소·해시로 내려받음)
+	scripts/fetch_fit3_fonts.sh
+	python3 -I scripts/gen_fit3_fonts.py

@@ -2,7 +2,7 @@
 /* home.c: Death Watch firmware loader for the Galaxy Fit3 (SM-R390, R390XXU0AZA3 only).
  *
  * Unlike the .f3x app (fit3/vox.c run by the toolkit's Hub), this code is linked into the free flash of the main image and replaces two stock windows:
- *   window 0x02 (watch face) -> the VOX terminal (fit3/vox.c) becomes the home screen
+ *   window 0x02 (watch face) -> the dossier watch face of six chapter themes (fit3/fw/face.c) becomes the home screen
  *   window 0x07 (app list)   -> the RITES menu: the stock apps as a terminal list, plus the home/menu switches
  * scripts/build_fit3_fw.py puts a b.w at the entry of each stock window function (create, post-enter, event, +0x28, destroy) that jumps to the wrappers below, and copies the stock
  * prologue into DW_TRAMP so that the stock function can still be called. That keeps a way back without reflashing:
@@ -12,8 +12,8 @@
  *
  * Freestanding C: no libc, no libgcc, no .data/.bss. Per-boot state is one word in the RAM record of window 0x10 (zero in flash, unused by the stock firmware and by this build). */
 #include "ui.h"
-#define VOX_FW                                                    /* firmware-mode extras of vox.c: Hangul, word wrap, CRT animations (no room for them in the .f3x) */
-#include "../vox.c"
+#include "face.c"
+#define FT_LOG ROBOTO_MEDIUM(10)                                  /* the RITES menu keeps the stock font */
 
 #define WF_ID 0x02                                                /* watch face window */
 #define MENU_ID 0x07                                              /* app list window */
@@ -33,8 +33,6 @@
 #define HOME_MAGIC 0x454d4f48u                                    /* "HOME" */
 #define MENU_MAGIC 0x5345544eu                                    /* "NTES" */
 
-#define lv_timer_pause(t)  F(0x2c28a61c, void, (lv_timer_t *))(t)
-#define lv_timer_resume(t) F(0x2c28a626, void, (lv_timer_t *))(t)
 typedef short i16;
 #define USER_DATA(o) (*(void **)((u8 *)(o) + 0x10))              /* lv_obj_t.user_data */
 
@@ -63,14 +61,14 @@ static u32 boot_word(void) { u32 v = BOOT_WORD; return (v & 0xffff0000u) == BOOT
 static void boot_set(u32 bit, int on) { u32 v = boot_word(); BOOT_WORD = on ? (v | bit) : (v & ~bit); }
 static int is_stock(u32 bit) { return (boot_word() & bit) != 0; }
 
-static u16 theme_of_save(void) {
-    SaveFile f;
-    return (u16)(blob_load(SAVE_PATH, &f, sizeof f) && f.magic == SAVE_MAGIC && f.theme < THEMES ? f.theme : 0);
+static void face_cfg_load(SaveFile *f) {                        /* the watch face's settings (fit3/fw/face.c) */
+    if (blob_load(SAVE_PATH, f, sizeof *f) && f->magic == SAVE_MAGIC && f->theme < THEMES) return;
+    fill8(f, 0, sizeof *f); f->magic = SAVE_MAGIC;
 }
 
 /* ================= home: window 0x02 ================= */
 typedef struct {
-    u32 magic; lv_obj_t *scr; Vox *vox;
+    u32 magic; lv_obj_t *scr; Face *vox;
     lv_timer_t *healthy_t; u8 pending, busy, pad[2];
 } Home;
 
@@ -91,16 +89,14 @@ static void on_healthy(lv_timer_t *t) {
 }
 /* the VOX timer runs only while the home screen is shown and the LCD is on */
 static void home_run(Home *h, int on) {
-    Vox *v = h->vox; if (!v || !v->timer) return;
-    if (on) { v->now = lv_tick_get(); lv_timer_resume(v->timer); w_keep(v->keep_on); }
-    else { lv_timer_pause(v->timer); w_keep(0); }
+    face_run(h->vox, on);
 }
 static void on_home_screen(lv_event_t *e) {
     Home *h = (Home *)lv_event_get_user_data(e); u32 code = lv_event_get_code(e);
     if (code == EV_DELETE) {
         home_healthy(h);
         if (h->healthy_t) lv_timer_del(h->healthy_t);
-        if (h->vox) app_vox.destroy(h->vox);                     /* also restores the screen-off policy */
+        if (h->vox) face_destroy(h->vox);                        /* also restores the screen-off policy */
         h->magic = 0; app_free(h); return;
     }
     if (code != EV_GESTURE || h->busy) return;
@@ -117,9 +113,8 @@ static lv_obj_t *home_build(int pending) {
     Home *h = (Home *)app_malloc(sizeof(Home)); if (!h) return scr;
     fill8(h, 0, sizeof(Home)); h->magic = HOME_MAGIC; h->scr = scr;
     USER_DATA(scr) = h;
-    h->vox = (Vox *)app_vox.create(scr);
-    if (h->vox) { h->vox->keep_on = 0; w_keep(0); style_keys(h->vox); }   /* a home screen never keeps the display on by itself */
-    else mk_text(scr, 14, 150, 228, FT_LOG, 0x07e8, ALIGN_CENTER, "COGITATOR FAULT\nSWIPE UP: RITES");
+    h->vox = face_create(scr);                                   /* keeps the display on only with SCREEN: ON (RITES) */
+    if (!h->vox) mk_text(scr, 14, 150, 228, FT_LOG, C_FG[0], ALIGN_CENTER, "COGITATOR FAULT\nSWIPE UP: RITES");
     if (pending) { h->pending = 1; h->healthy_t = lv_timer_create(on_healthy, HEALTHY_MS, h); }
     lv_obj_add_event_cb(scr, on_home_screen, 0, h);
     return scr;
@@ -144,10 +139,10 @@ __attribute__((section(".text.hook.home_event"))) u32 home_event(u32 cls, u32 ki
     if (cls != 0) return 0;
     Home *h = home_get();
     switch (kind) {
-    case 0: wm_set_current(WF_ID); if (h) { h->busy = 0; home_run(h, 1); } return 0;     /* entered */
-    case 1: if (h) { home_run(h, 0); home_healthy(h); } else w_keep(0); return 0;        /* left */
+    case 0: wm_set_current(WF_ID); if (h) { h->busy = 0; home_run(h, 1); face_enter(h->vox); } return 0;     /* entered */
+    case 1: if (h) { home_run(h, 0); home_healthy(h); } else wm_set_screen_off_disabled(0); return 0;        /* left */
     case 2: if (h) home_run(h, 0); return 0;                                              /* LCD off */
-    case 3: if (h) home_run(h, 1); return 0;                                              /* LCD on */
+    case 3: if (h) { home_run(h, 1); face_enter(h->vox); } return 0;                       /* LCD on: the helmet turns once */
     case 8: return 0x2c4;                                                                  /* side-key policy of the stock windows */
     }
     return 0;                                                                              /* 6, 7, 9: no swipe-back of the manager's own */
@@ -168,8 +163,8 @@ static const WinName MN_NAMES[] = {
     { 0x1d, "TIMER" }, { 0x90, "ALARM" }, { 0x4d, "STOPWATCH" }, { 0x2b, "WORLD CLOCK" }, { 0x47, "CAMERA" }, { 0x8c, "CALCULATOR" },
 };
 typedef struct {
-    u32 magic; lv_obj_t *scr, *list, *row[MN_ROWS], *b_face, *l_face, *b_menu, *l_menu, *note;
-    i16 win[MN_ROWS]; u8 nrow, theme, busy, pad; Cfg cfg;
+    u32 magic; lv_obj_t *scr, *list, *row[MN_ROWS], *b_face, *l_face, *b_menu, *l_menu, *b_theme, *l_theme, *b_clock, *l_clock, *b_screen, *l_screen, *note;
+    i16 win[MN_ROWS]; u8 nrow, theme, busy, pad; Cfg cfg; SaveFile face;
 } Menu;
 
 static Menu *menu_get(void) {
@@ -183,15 +178,29 @@ static char *put_name(char *b, i32 win) {
     b = put(b, "WINDOW 0X"); *b++ = HEX[(win >> 4) & 15]; *b++ = HEX[win & 15]; *b = 0; return b;
 }
 static lv_obj_t *mn_key(Menu *m, i32 y, lv_obj_t **lab, void (*cb)(lv_event_t *)) {
-    lv_obj_t *k = mk_box(m->list, 6, y, SCREEN_W - 12, MN_ROW_H, 2, THEME_KEY_BG[m->theme]);
-    set_border_width(k, 1); set_border_color(k, THEME_DIM[m->theme]);
-    *lab = mk_text(k, 12, 13, SCREEN_W - 36, FT_LOG, THEME_FG[m->theme], ALIGN_LEFT, "");
+    lv_obj_t *k = mk_box(m->list, 6, y, SCREEN_W - 12, MN_ROW_H, 2, C_KEYBG);
+    set_border_width(k, 1); set_border_color(k, C_DIM[m->theme]);
+    *lab = mk_text(k, 12, 13, SCREEN_W - 36, FT_LOG, C_FG[m->theme], ALIGN_LEFT, "");
     lv_obj_add_event_cb(k, cb, 0, m);
     return k;
 }
 static void menu_labels(Menu *m) {
     lv_label_set_text(m->l_face, m->cfg.home_stock ? "FACE: STOCK" : "FACE: VOX");
     lv_label_set_text(m->l_menu, m->cfg.menu_stock ? "MENU: STOCK" : "MENU: RITES");
+    char b[32]; put(put(b, "> "), CH_NAME[m->face.theme]); lv_label_set_text(m->l_theme, b);
+    lv_label_set_text(m->l_clock, m->face.clock12 ? "CLOCK: 12H" : "CLOCK: 24H");
+    lv_label_set_text(m->l_screen, m->face.keep_on ? "SCREEN: ON" : "SCREEN: AUTO");
+}
+/* the watch face's settings: the chapter, the 12 h clock, the screen kept on. The face reads them when it is shown again. */
+static void on_face_cfg(lv_event_t *e) {
+    Menu *m = (Menu *)lv_event_get_user_data(e); lv_obj_t *t = lv_event_get_target(e);
+    if (lv_event_get_code(e) != EV_CLICKED) return;
+    SaveFile f; face_cfg_load(&f);                                 /* the face may have changed the tally or the clock since */
+    if (t == m->b_theme) f.theme = (u8)((f.theme + 1) % THEMES);
+    else if (t == m->b_clock) f.clock12 ^= 1;
+    else if (t == m->b_screen) f.keep_on ^= 1;
+    else return;
+    blob_save(SAVE_PATH, &f, sizeof f); m->face = f; motor_once(1, 1); menu_labels(m);
 }
 static void on_cfg(lv_event_t *e) {
     Menu *m = (Menu *)lv_event_get_user_data(e); lv_obj_t *t = lv_event_get_target(e);
@@ -216,11 +225,11 @@ static lv_obj_t *menu_build(const Cfg *cfg) {
     lv_obj_t *scr = lv_obj_create(0);
     lv_obj_clear_flag(scr, FL_SCROLLABLE); set_bg_color(scr, C_BLACK); set_bg_opa(scr, 255);
     Menu *m = (Menu *)app_malloc(sizeof(Menu)); if (!m) return scr;
-    fill8(m, 0, sizeof(Menu)); m->magic = MENU_MAGIC; m->scr = scr; m->cfg = *cfg; m->theme = (u8)theme_of_save();
+    fill8(m, 0, sizeof(Menu)); m->magic = MENU_MAGIC; m->scr = scr; m->cfg = *cfg; face_cfg_load(&m->face); m->theme = m->face.theme;
     USER_DATA(scr) = m;
     u32 t = m->theme;
-    mk_text(scr, 0, 8, SCREEN_W, FT_LOG, THEME_ACC[t], ALIGN_CENTER, "// RITES OF ACCESS //");
-    mk_box(scr, 6, 38, SCREEN_W - 12, 1, 0, THEME_DIM[t]);
+    mk_text(scr, 0, 8, SCREEN_W, FT_LOG, C_MID[t], ALIGN_CENTER, "// RITES OF ACCESS //");
+    mk_box(scr, 6, 38, SCREEN_W - 12, 1, 0, C_DIM[t]);
     lv_obj_t *l = m->list = lv_obj_create(scr);
     lv_obj_set_size(l, SCREEN_W, SCREEN_H - MN_TOP); lv_obj_set_pos(l, 0, MN_TOP);
     set_bg_opa(l, 0); set_border_width(l, 0); set_radius(l, 0); set_pad_all(l, 0); lv_obj_set_scrollbar_mode(l, 0);
@@ -234,10 +243,13 @@ static lv_obj_t *menu_build(const Cfg *cfg) {
         y += MN_ROW_H + MN_GAP;
     }
     y += 10;
-    mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, THEME_DIM[t], ALIGN_LEFT, "-- COGITATOR CFG --"); y += 30;
+    mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, C_DIM[t], ALIGN_LEFT, "-- COGITATOR CFG --"); y += 30;
+    m->b_theme = mn_key(m, y, &m->l_theme, on_face_cfg); y += MN_ROW_H + MN_GAP;
+    m->b_clock = mn_key(m, y, &m->l_clock, on_face_cfg); y += MN_ROW_H + MN_GAP;
+    m->b_screen = mn_key(m, y, &m->l_screen, on_face_cfg); y += MN_ROW_H + MN_GAP;
     m->b_face = mn_key(m, y, &m->l_face, on_cfg); y += MN_ROW_H + MN_GAP;
     m->b_menu = mn_key(m, y, &m->l_menu, on_cfg); y += MN_ROW_H + MN_GAP;
-    m->note = mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, THEME_ACC[t], ALIGN_LEFT, cfg->safe ? "SAFE MODE TRIPPED" : "");
+    m->note = mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, C_ACC[t], ALIGN_LEFT, cfg->safe ? "SAFE MODE TRIPPED" : "");
     mk_box(l, 0, y + 40, 1, 1, 0, C_BLACK);                     /* room under the last line */
     menu_labels(m);
     lv_obj_add_event_cb(scr, on_menu_screen, 0, m);

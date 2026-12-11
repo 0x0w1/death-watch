@@ -11,7 +11,7 @@
 # A release package must be 10 MiB (what fit3-toolkit f3_flash.py accepts) .. 12 MB (DW_FW_MAX_BYTES).
 # Drive layout: DeathWatch/<tag> in My Drive (DW_GDRIVE_FOLDER), made on first use, with
 #   deathwatch-fw-<tag>.bin, its .sha256 and deathwatch-fw-<tag>.build-info.json.
-# Needs: arm-none-eabi-gcc, the fit3-toolkit checkout (FIT3_TOOLKIT), python3 with Pillow, and gcloud signed in to the
+# Needs: arm-none-eabi-gcc, the fit3-toolkit checkout (FIT3_TOOLKIT), python3 with Pillow and numpy, and gcloud signed in to the
 # project account with Drive access (the upload uses the Drive REST API with curl, not any other client):
 #   gcloud auth login <account> --enable-gdrive-access
 set -euo pipefail
@@ -86,7 +86,8 @@ else
   [[ -n "$stock" && -f "$stock" ]] || fail "give the stock package R390XXU0AZA3 (stock-aza3.bin)"
   stock_sha=$(shasum -a 256 "$stock" | cut -d' ' -f1)
   [[ "$stock_sha" == 25e692badec82afe111c517c19c5dbdb1d28c8558c2b027143c43f5c8d05998a ]] || fail "$stock is not the stock R390XXU0AZA3 package (SHA-256 $stock_sha)"
-  python3 -I "$here/gen_fit3_hangul.py" --check >/dev/null || fail "fit3/fw/hangul_font.h is out of date: run scripts/gen_fit3_hangul.py"
+  "$here/fetch_fit3_fonts.sh" >/dev/null || fail "the fonts could not be fetched (scripts/fetch_fit3_fonts.sh)"
+  python3 -I "$here/gen_fit3_fonts.py" --check >/dev/null || fail "fit3/fw/fonts.h is out of date: run make fit3-fonts"
   python3 -I "$here/test_build_fit3_fw.py" >/dev/null 2>&1 || fail "scripts/test_build_fit3_fw.py fails"
   mkdir -p "$out"
   python3 -I "$here/build_fit3_fw.py" "$stock" "$out/$name.bin" >/dev/null || fail "build_fit3_fw.py failed (it runs validate_fwd.py on the package)"
@@ -98,7 +99,8 @@ import datetime, hashlib, json, os, sys
 f, tag, commit, dirty, stock, pkg = sys.argv[1:]
 json.dump(dict(version=tag, commit=commit, dirty=bool(dirty), firmware="R390XXU0AZA3", stock_sha256=stock,
                sha256=hashlib.sha256(open(pkg, "rb").read()).hexdigest(), size=os.path.getsize(pkg),
-               languages="en,ko", crt_animations=True, bluetooth_patches=True, built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
+               languages="en,ko", chapters=["ULTRAMARINES", "BLOOD ANGELS", "DARK ANGELS", "IMPERIAL FISTS", "WHITE SCARS", "DEATHWATCH"],
+               crt_animations=True, helmets=True, bluetooth_patches=True, built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
           open(f, "w"), indent=2); open(f, "a").write("\n")
 PY
   echo "Built and checked: $out/$name.bin"

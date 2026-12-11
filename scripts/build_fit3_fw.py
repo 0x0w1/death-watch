@@ -6,7 +6,7 @@
     FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin --analyze                          # what would be patched, and every check, without writing anything
     FIT3_TOOLKIT=... scripts/build_fit3_fw.py stock-aza3.bin build/fit3/deathwatch-fw.bin       # the package (then flash it with the toolkit's f3_flash.py)
 
-Options: --no-fx (leave out the CRT animation files of scripts/gen_fit3_fx.py, about 7.7 MB of the package), --no-menu (keep the stock app list), --languages en,ko (the default: keep only these language packs, about 14 MB of the 18 MB package are the other 64; `all` keeps
+Options: --no-fx (leave out the image files of scripts/gen_fit3_fx.py and scripts/gen_fit3_helmet.py, about 7.3 MB of the package), --no-menu (keep the stock app list), --languages en,ko (the default: keep only these language packs, about 14 MB of the 18 MB package are the other 64; `all` keeps
 every pack; a missing pack makes the watch fall back to English), --no-bluetooth-patches (the final package: nobody in range can connect, and you cannot flash again from a PC without a reset),
 --allow-external-refs (hook a function that other code also calls; refused by default).
 
@@ -325,11 +325,15 @@ def add_file(p, path, raw, template=FX_TEMPLATE):
     head = bytearray(p.pkt_head); head[70] = len(p.entries); p.pkt_head = bytes(head)
 
 
+CACHE = os.path.join(ROOT, "build", "fit3", "cache")                      # rendered helmets, reused while scripts/gen_fit3_helmet.py is unchanged
+
+
 def add_fx(p):
-    """the CRT animations of fit3/vox.c (scripts/gen_fit3_fx.py) as files in /nand/system/image/; returns (count, bytes on the watch)"""
+    """the image files of fit3/fw/face.c in /nand/system/image/: the CRT animations (scripts/gen_fit3_fx.py) and the turning chapter helmets
+    (scripts/gen_fit3_helmet.py); returns (count, bytes on the watch)"""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import gen_fit3_fx
-    frames = gen_fit3_fx.generate()
+    import gen_fit3_fx, gen_fit3_helmet
+    frames = dict(gen_fit3_fx.generate()); frames.update(gen_fit3_helmet.generate(CACHE))
     for n, raw in sorted(frames.items()): add_file(p, gen_fit3_fx.DEVICE_DIR + n, raw)
     return len(frames), sum(len(b) for b in frames.values())
 
@@ -359,7 +363,7 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
     print("language packs: %d kept (%s), %d dropped, %d -> %d bytes of components" % (len(kept), ", ".join(kept), len(dropped), before, sum(len(z) for z in p.zips)))
     if fx:
         n, raw_bytes = add_fx(p)
-        print("CRT animations: %d frames in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))
+        print("image files (CRT animations, helmets): %d in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))
     if analyze: print("analysis only: nothing written"); return
     loader = fill_trampolines(loader, bp.FREE_START, hooks)
     raw[bp.at(bp.FREE_START):bp.at(lend)] = loader
