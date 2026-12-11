@@ -14,7 +14,7 @@ Writes pictures of the screen into outdir.
 
 Needs the toolkit's emulator venv (unicorn, Pillow; its src/emu/README.md), arm-none-eabi-gcc, the fonts of scripts/fetch_fit3_fonts.sh, and the system python3
 with numpy and Pillow for the build. Not modelled: the real display, touch, timing and the window manager (the window is created and shown directly)."""
-import os, subprocess, sys, tempfile
+import os, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TK = os.path.expanduser(os.environ.get("FIT3_TOOLKIT") or "~/src/fit3-toolkit")
@@ -109,7 +109,11 @@ def main(argv):
             e.write(buf, rec)
         return 0
     e.hook(0x2c0ed1f8, fetch_notice)
-    e.hook(0x2c0eacd8, lambda em: 87)                                           # battery %
+    def battery_record(em):                                                     # store_read(0x30, buf, 36): +0x14 is the percent as a float
+        state["bat_reads"] = state.get("bat_reads", 0) + 1
+        assert em.arg(0) == 0x30 and em.arg(2) == 36, "battery record read as key %#x, %d bytes" % (em.arg(0), em.arg(2))
+        rec = bytearray(36); rec[0x14:0x18] = struct.pack("<f", 86.6); e.write(em.arg(1), bytes(rec)); return 0
+    e.hook(0x2c0eaeec, battery_record)
     state["hour"] = 21
     def rtc(em): e.write(em.arg(0), b"".join(v.to_bytes(4, "little") for v in (0, 30, 15, state["hour"], 10, 12, 2026, 4, 0, 0, 0, 0))); return 0
     e.hook(0x2c0cb8f4, rtc)                                                     # 2026-12-11 09:15:30
@@ -196,7 +200,6 @@ def main(argv):
         check(by_text(helmets[index]) and by_text("09:15:30") and by_text("PM") and
               by_text("Dec. 10. 2026"), "return from RITES: " + helmets[index])
         frame = open(os.path.join(files, hname(index,0)), "rb").read()
-        import struct
         header, = struct.unpack_from("<I", frame)
         width, height = (header >> 10) & 2047, header >> 21
         x, y = ((49,54),(90,57),(52,142),(69,56),(62,147),(58,54))[index]

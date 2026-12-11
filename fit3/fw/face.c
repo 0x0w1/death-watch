@@ -15,7 +15,13 @@
 #define wm_touch_keepalive()                   F(0x2c224f2c, void, (void))()
 #define wm_set_screen_off_disabled(v)          F(0x2c224d60, void, (u32))(v)
 #define rtc_get_time(out)                      F(0x2c0cb8f4, void, (i32 *))(out)   /* [1] s, [2] min, [3] h, [4] day, [5] month, [6] year, [7] weekday (0x2c0cc040 logs them) */
-#define battery_percent_get()                  F(0x2c0eacd8, u32, (void))()
+/* The battery record (store-B key 0x30, 36 bytes) that the charger event 0x2c0c6f60 writes through 0x2c0eac3c: +0x14 is the percent as a float
+   ('EVT_SYSTEM_CHARGER status:%d, percent:%d, ...' converts that same s0). Its getter 0x2c0eacd8 returns the float in s0, which this soft-float
+   loader cannot take (read as an integer it gave garbage, shown as 0 %), so the record is copied with the store's own reader and the float decoded here. */
+#define store_read(key, buf, n)                F(0x2c0eaeec, void, (u32, void *, u32))(key, buf, n)   /* n must be the record size, or it asserts */
+#define BAT_KEY 0x30
+#define BAT_SIZE 36
+#define BAT_PERCENT 0x14
 #define lv_timer_pause(t)                      F(0x2c28a61c, void, (lv_timer_t *))(t)
 #define lv_timer_resume(t)                     F(0x2c28a626, void, (lv_timer_t *))(t)
 #define SYS_LANG (*(volatile u8 *)0x200fafe0)                                   /* index into the 69 language packs (0x2c30d1ec): 28 = language_ko.res */
@@ -298,6 +304,25 @@ static void style_tabs(Face *s) {
     if (s->mode == 1) { lv_label_set_text(s->key_lab[0], s->ch_run ? "STOP" : "GO"); lv_label_set_text(s->key_lab[1], "SET"); }
     if (s->mode == 2) { lv_label_set_text(s->key_lab[0], "+1"); lv_label_set_text(s->key_lab[1], "-1"); }
 }
+
+/* IEEE-754 single (the bits of the stored float) -> 0..100, rounded half up; negative, NaN or not set -> 0, over 100 -> 100 */
+static u32 float_percent(u32 bits)
+{
+    u32 e = bits >> 23 & 0xffu, m = (bits & 0x7fffffu) | 0x800000u;
+    if (bits >> 31 || e < 126u || e == 0xffu) return 0;                   /* negative, below 0.5, NaN */
+    if (e > 133u) return 100u;                                             /* 128 and over */
+    u32 v = (((m << 1) >> (150u - e)) + 1u) >> 1;                       /* value * 2, then rounded half up */
+    return v > 100u ? 100u : v;
+}
+
+static u32 battery_percent(void)
+{
+    u8 rec[BAT_SIZE];
+    for (u32 i = 0; i < BAT_SIZE; i++) rec[i] = 0;
+    store_read(BAT_KEY, rec, BAT_SIZE);
+    return float_percent((u32)rec[BAT_PERCENT] | (u32)rec[BAT_PERCENT+1] << 8 | (u32)rec[BAT_PERCENT+2] << 16 | (u32)rec[BAT_PERCENT+3] << 24);
+}
+
 static void render(Face *s) {
     u32 t = s->theme; char b[40], *p;
     i32 rt[12]; fill8(rt, 0, sizeof rt); rtc_get_time(rt);
@@ -315,7 +340,7 @@ static void render(Face *s) {
         TXT(s->ampm, s->c_ampm, s->clock12 ? (h < 12u ? "AM" : "PM") : "");
     } else { TXT(s->clock, s->c_clock, "--:--:--"); TXT(s->ampm, s->c_ampm, ""); }
 
-    u32 bat = battery_percent_get(); if (bat > 100u) bat = 0;
+    u32 bat = battery_percent();
     lv_obj_set_size(s->bat_fill, (i32)(16u * bat / 100u), 6);
     p = putn(b, bat, 1); put(p, "%"); TXT(s->pct, s->c_pct, b);
 
