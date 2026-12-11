@@ -266,6 +266,16 @@ class Fonts(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
 class AddFile(unittest.TestCase):
+    def test_resource_budget_counts_uncompressed_bytes(self):
+        p = fake_package(Languages.PATHS)
+        stock = sum(len(path.encode()) * 3 for path in Languages.PATHS if path.endswith(".res"))
+        self.assertEqual(fw.check_resource_budget(p, stock, {"en", "ko"}), stock)
+        fw.add_file(p, "/nand/system/image/dw_x.bin", bytes(65536))
+        self.assertLess(len(p.zips[-1]), 1024)
+        with self.assertRaises(fw.Refused):
+            fw.check_resource_budget(p, stock + 1024, {"en", "ko"})
+        self.assertEqual(fw.resource_bytes(p), stock + 65536)
+
     def test_added_file_round_trips(self):
         import fwd
         p = fake_package(Languages.PATHS)
@@ -294,11 +304,14 @@ class Fx(unittest.TestCase):
     def test_frames(self):
         import gen_fit3_fx as g, zlib
         a = g.generate()
-        self.assertEqual(len(a), len(g.THEMES) * (g.FX_BOOT + g.FX_NOTE))
+        self.assertEqual(len(a), len(g.THEMES) * (g.FX_BOOT + g.FX_NOTE - 2) + 2)
         for t in range(len(g.THEMES)):
             for i in range(g.FX_BOOT): self.assertIn(g.name("b", t, i), a)
             for i in range(g.FX_NOTE): self.assertIn(g.name("n", t, i), a)
         for n, b in a.items():
+            if b[0] == 10:
+                self.assertEqual(len(b), 1028 + 256 * 402, n)
+                continue
             self.assertEqual(len(b), 4 + 256 * 402 * 2, n)
             self.assertEqual(g.encode(g.decode(b)), b)
         packed = sum(len(zlib.compress(b, 9)) for b in a.values())

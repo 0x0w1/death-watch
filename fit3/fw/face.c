@@ -186,6 +186,7 @@ static void settings_save(Face *s) {
 
 /* ---- full-screen animation and helmet ---- */
 static void img_file(lv_obj_t *o, u8 kind, u32 theme, u32 i) {
+    if (kind == 'b' && i < 2) theme = 0;
     char p[48], *b = put(p, IMG_DIR); *b++ = (char)kind; *b++ = (char)('0' + theme); b = put2(b, i); put(b, ".bin");
     lv_img_set_src(o, p);                                                       /* LVGL copies a file path; a missing file draws nothing */
 }

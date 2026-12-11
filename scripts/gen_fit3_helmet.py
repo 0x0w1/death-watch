@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render the six approved helmet portraits into rotating RGB565 watch sprites.
+"""Render the six approved helmet portraits into rotating indexed-color watch sprites.
 
 Usage: python3 -I scripts/gen_fit3_helmet.py <output-directory>
 """
@@ -11,7 +11,6 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
 W_, H_ = 64, 74
@@ -24,10 +23,12 @@ def name(theme, i): return "dw_h%d%02d.bin" % (theme, i)
 
 
 def encode(img):
-    """an RGBA sprite -> an LVGL image file on black (cf 4, RGB565 little endian)"""
-    a = np.asarray(img.convert("RGBA"), np.float32); rgb = a[..., :3] * (a[..., 3:4] / 255.0)
-    px = (rgb[..., 0].astype(np.uint16) >> 3) << 11 | (rgb[..., 1].astype(np.uint16) >> 2) << 5 | (rgb[..., 2].astype(np.uint16) >> 3)
-    return struct.pack("<I", 4 | img.width << 10 | img.height << 21) + px.astype("<u2").tobytes()
+    """Encode the opaque panel in LVGL's 8-bit indexed format (BGRA palette)."""
+    indexed = img.convert("RGB").quantize(colors=256, dither=Image.Dither.NONE)
+    palette = bytes(indexed.getpalette()).ljust(768, b"\0")
+    bgra = b"".join(bytes((b, g, r, 255)) for r, g, b in zip(palette[::3], palette[1::3], palette[2::3]))
+    return struct.pack("<I", 10 | img.width << 10 | img.height << 21) + bgra + indexed.tobytes()
+
 
 
 ATLAS = Path(__file__).resolve().parents[1] / "fit3/concepts/helmet-spin-atlas.png"
@@ -76,7 +77,7 @@ def generate(cache=None):
         for i in range(FRAMES):
             filename = name(theme, i)
             path = directory / filename if directory else None
-            if path and path.exists() and path.stat().st_size == 4+2*w*h:
+            if path and path.exists() and path.stat().st_size == 4+1024+w*h:
                 frames[filename] = path.read_bytes()
             else:
                 portrait = sprite(theme, (i+rest) % FRAMES).resize(size, Image.Resampling.NEAREST)

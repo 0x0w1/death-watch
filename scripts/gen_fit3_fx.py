@@ -7,7 +7,7 @@
 Two animations, each in the colour of the six helmet styles of fit3/fw/face.c (Assault, Vanguard, Heavy, Grey Knight, Steel Chaos, Skull):
   dw_b<theme><nn>.bin  boot (FX_BOOT frames): the tube warms up (a dot, a line), static fills the screen, a cog emblem and DEATH WATCH come through, the picture settles
   dw_n<theme><nn>.bin  incoming transmission (FX_NOTE frames): a burst of static with tearing and ++ VOX INCOMING ++, played when a notification arrives
-A frame is lv_img_header_t (cf 4 = LV_IMG_CF_TRUE_COLOR, 256 x 402) and RGB565 little endian pixels: the firmware's LVGL draws such a file pixel for pixel
+Frames use a 256 x 402 LVGL header and RGB565 or an 8-bit indexed palette: the firmware's LVGL draws such a file pixel for pixel
 (checked in the fit3-toolkit emulator, scripts/emu_fit3_face.py). Everything is drawn here from geometry, noise and the Galmuri font (SIL OFL 1.1): no outside artwork.
 The output is deterministic (fixed seeds), so a package can be rebuilt byte for byte."""
 import os, struct, sys
@@ -21,7 +21,10 @@ GAIN = 0.82                                                    # the whole pictu
 DEVICE_DIR = "/nand/system/image/"
 
 
-def name(kind, theme, i): return "dw_%s%d%02d.bin" % (kind, theme, i)
+def name(kind, theme, i):
+    if kind == "b" and i < 2:
+        theme = 0  # The white dot and horizontal line are identical for all helmets.
+    return "dw_%s%d%02d.bin" % (kind, theme, i)
 
 
 def encode(rgb):
@@ -142,13 +145,19 @@ def generate():
     """{file name: bytes} of every frame"""
     out = {}
     for theme in range(len(THEMES)):
-        for i, b in enumerate(boot(theme)): out[name("b", theme, i)] = b
+        for i, b in enumerate(boot(theme)):
+            if i in (0, 1, FX_BOOT - 1):
+                from PIL import Image
+                from gen_fit3_helmet import encode as indexed_image
+                b = indexed_image(Image.fromarray(decode(b)))
+            out[name("b", theme, i)] = b
         for i, b in enumerate(notice(theme)): out[name("n", theme, i)] = b
     return out
 
 
 def main(argv):
     if not argv: print(__doc__); return 2
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import zlib
     os.makedirs(argv[0], exist_ok=True); total = packed = 0
     for n, b in sorted(generate().items()):

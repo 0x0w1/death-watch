@@ -90,7 +90,7 @@ else
   python3 -I "$here/gen_fit3_fonts.py" --check >/dev/null || fail "fit3/fw/fonts.h is out of date: run make fit3-fonts"
   python3 -I "$here/test_build_fit3_fw.py" >/dev/null 2>&1 || fail "scripts/test_build_fit3_fw.py fails"
   mkdir -p "$out"
-  python3 -I "$here/build_fit3_fw.py" "$stock" "$out/$name.bin" >/dev/null || fail "build_fit3_fw.py failed (it runs validate_fwd.py on the package)"
+  python3 -I "$here/build_fit3_fw.py" "$stock" "$out/$name.bin" --no-bluetooth-patches >/dev/null || fail "build_fit3_fw.py failed (it runs validate_fwd.py on the package)"
   size=$(wc -c < "$out/$name.bin" | tr -d ' ')
   ((size >= size_min && size <= size_max)) || fail "$name.bin is $size bytes: a release must be $size_min..$size_max bytes"
   (cd "$out" && shasum -a 256 "$name.bin" > "$name.bin.sha256")
@@ -100,7 +100,7 @@ f, tag, commit, dirty, stock, pkg = sys.argv[1:]
 json.dump(dict(version=tag, commit=commit, dirty=bool(dirty), firmware="R390XXU0AZA3", stock_sha256=stock,
                sha256=hashlib.sha256(open(pkg, "rb").read()).hexdigest(), size=os.path.getsize(pkg),
                languages="en,ko", helmet_types=["ASSAULT", "VANGUARD", "HEAVY", "GREY KNIGHT", "STEEL CHAOS", "SKULL"],
-               crt_animations=True, helmets=True, bluetooth_patches=True, built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
+               crt_animations=True, helmets=True, bluetooth_patches=False, built_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")),
           open(f, "w"), indent=2); open(f, "a").write("\n")
 PY
   echo "Built and checked: $out/$name.bin"

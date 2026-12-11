@@ -10,7 +10,7 @@ own LVGL) and checks what it draws:
   - a tap on the time switches to 12 h (AM/PM); another language gives "Dec. 10. 2026"; the CHRONO and TALLY tabs
 Writes pictures of the screen into outdir.
 
-    FIT3_TOOLKIT=~/src/fit3-toolkit ~/src/fit3-toolkit/local/venv/bin/python -I scripts/emu_fit3_face.py stock-aza3.bin [outdir]     # make fit3-fw-emu STOCK=...
+    FIT3_TOOLKIT=~/src/fit3-toolkit ~/src/fit3-toolkit/local/venv/bin/python -I scripts/emu_fit3_face.py stock-aza3.bin [outdir [built-package.bin]]     # make fit3-fw-emu STOCK=...
 
 Needs the toolkit's emulator venv (unicorn, Pillow; its src/emu/README.md), arm-none-eabi-gcc, the fonts of scripts/fetch_fit3_fonts.sh, and the system python3
 with numpy and Pillow for the build. Not modelled: the real display, touch, timing and the window manager (the window is created and shown directly)."""
@@ -42,6 +42,17 @@ def find(fb, mask, color, W=256, y0=300, y1=357):
     return None
 
 
+def rgb565(frame):
+    if frame[0] == 4:
+        return frame[4:]
+    assert frame[0] == 10
+    colors = []
+    for i in range(4, 1028, 4):
+        b, g, r, _ = frame[i:i+4]
+        colors.append(((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)).to_bytes(2, "little"))
+    return b"".join(colors[i] for i in frame[1028:])
+
+
 def main(argv):
     if not argv: print(__doc__); return 2
     stock, out = argv[0], argv[1] if len(argv) > 1 else os.path.join(ROOT, "build", "fit3", "emu")
@@ -59,8 +70,9 @@ def main(argv):
         rows = gen_fit3_hangul.decode(HG, cp)
         return [[(rows[y] >> (11 - x)) & 1 for x in range(12)] for y in range(11)]
     work = tempfile.mkdtemp(prefix="dw_emu_"); os.makedirs(out, exist_ok=True)
-    pkg = os.path.join(work, "fw.bin")
-    sh("python3", "-I", os.path.join(ROOT, "scripts", "build_fit3_fw.py"), stock, pkg)              # the system python3: the build needs numpy and Pillow
+    pkg = argv[2] if len(argv) > 2 else os.path.join(work, "fw.bin")
+    if len(argv) < 3:
+        sh("python3", "-I", os.path.join(ROOT, "scripts", "build_fit3_fw.py"), stock, pkg)              # the system python3: the build needs numpy and Pillow
     P = fwd.Package.load(pkg); img = os.path.join(work, "main.bin"); open(img, "wb").write(P.raw(fwd.MAIN))
     files = os.path.join(work, "nand"); os.makedirs(files)                       # the image files of the package, served to lv_fs by name
     for path in P.paths():
@@ -116,7 +128,7 @@ def main(argv):
     def frame_check(prefix, label):
         redraw(); last = [n for n in opened if n.startswith(prefix)]
         f = os.path.join(files, last[-1]) if last else ""
-        check(bool(last) and os.path.isfile(f) and bytes(s.fb) == open(f, "rb").read()[4:], "%s: the screen is %s pixel for pixel" % (label, last[-1] if last else "no frame"))
+        check(bool(last) and os.path.isfile(f) and bytes(s.fb) == rgb565(open(f, "rb").read()), "%s: the screen is %s pixel for pixel" % (label, last[-1] if last else "no frame"))
         s.png(os.path.join(out, label + ".png"), 2)
 
     scr = e.call(WF_CREATE, 0, 0, 0, 0, max_insns=400_000_000)
@@ -189,7 +201,7 @@ def main(argv):
         width, height = (header >> 10) & 2047, header >> 21
         x, y = ((49,54),(90,57),(52,142),(69,56),(62,147),(58,54))[index]
         region = b"".join(s.fb[2*((y+j)*256+x):2*((y+j)*256+x+width)] for j in range(height))
-        check(region == frame[4:], "resting helmet at design coordinates: " + helmets[index])
+        check(region == rgb565(frame), "resting helmet at design coordinates: " + helmets[index])
         s.png(os.path.join(out, "layout-%d.png" % index), 1)
     click(menu_key("CLOCK: 12H"))
     e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000); run(2)

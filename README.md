@@ -114,3 +114,5 @@ scripts/restore_stock.sh   192.168.0.10:41234   # 또는 make restore WATCH=...
 - 글꼴 Galmuri, JetBrains Mono, Fusion Pixel은 SIL OFL 1.1을 따릅니다 (`third_party/`).
 - 핏3 앱이 빌드할 때 쓰는 [fit3-toolkit](https://github.com/yksen/fit3-toolkit)은 Apache-2.0입니다. 이 저장소에 포함돼 있지 않고, Apache-2.0은 GPLv3과 함께 쓸 수 있습니다.
 - 워해머 40,000과 그 명칭은 Games Workshop의 상표·IP이고, 이 라이선스가 다루지 않습니다.
+
+핏3 펌웨어 v0.8.0 배포본은 순정 블루투스 설정을 사용합니다. 설치 후 PC에서 다시 플래싱하려면 워치 초기화가 필요할 수 있습니다.

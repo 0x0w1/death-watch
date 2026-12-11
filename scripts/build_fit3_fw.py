@@ -338,6 +338,21 @@ def add_fx(p):
     return len(frames), sum(len(b) for b in frames.values())
 
 
+def resource_bytes(package):
+    """Unpacked size of the filesystem components (catalogue kind zero)."""
+    import fwd
+    return sum(fwd.zip_usize(z) for entry, z in zip(package.entries, package.zips)
+               if fwd.u16(entry, 0) == 0)
+
+
+def check_resource_budget(package, stock_resources, languages):
+    installed = resource_bytes(package)
+    if languages == parse_languages(DEFAULT_LANGUAGES) and installed > stock_resources:
+        raise Refused("English/Korean resource payload exceeds stock size (%d > %d bytes)" %
+                      (installed, stock_resources))
+    return installed
+
+
 def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None, fx=True):
     import fwd, build_package as bp
     work = tempfile.mkdtemp(prefix="dw_fw_")
@@ -354,6 +369,7 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
     for h in hooks:
         print("  %-42s %#x -> b.w %#x; prologue %s -> trampoline %#x" % (h["label"], h["entry"], h["wrapper"], " ".join("%s:%s" % (k, r.hex()) for k, _, r, _ in h["prologue"]), h["tramp"]))
     for n in notes: print("  note: " + n)
+    stock_resources = resource_bytes(p)
     before = sum(len(z) for z in p.zips)
     try:
         dropped = strip_languages(p, languages) if languages is not None else []
@@ -364,6 +380,11 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
     if fx:
         n, raw_bytes = add_fx(p)
         print("image files (CRT animations, helmets): %d in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))
+    try:
+        installed = check_resource_budget(p, stock_resources, languages)
+    except Refused as e:
+        sys.exit("refused: %s" % e)
+    print("Uncompressed resources: %d bytes (stock %d)" % (installed, stock_resources))
     if analyze: print("analysis only: nothing written"); return
     loader = fill_trampolines(loader, bp.FREE_START, hooks)
     raw[bp.at(bp.FREE_START):bp.at(lend)] = loader
