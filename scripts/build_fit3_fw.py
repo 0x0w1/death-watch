@@ -278,21 +278,31 @@ LANG_RE = re.compile(r"^/nand/system/font/language_([a-z]{2,3})(?:_r[A-Z]{2})?\.
 DEFAULT_LANGUAGES = "en,ko"
 
 
+LANG_PLACEHOLDER = b"\0\0\0\0"    # what a dropped pack becomes on the watch (see strip_languages)
+
+
 def strip_languages(p, keep):
-    """drop the language packs (/nand/system/font/language_*.res) whose language code is not in `keep` (a set such as {"en", "ko"}; every regional variant of a code is kept,
-    language_en_rUS with en). The stock firmware falls back to language_en.res when the chosen pack is missing (0x2c211c3c: 'set language %d failed, use default!'), so en
-    must stay. Returns the dropped paths."""
-    if "en" not in keep: raise Refused("--languages must keep en: the firmware falls back to language_en.res when a pack is missing")
+    """empty the language packs (/nand/system/font/language_*.res) whose language code is not in `keep` (a set such as {"en", "ko"}; every regional variant of a
+    code is kept, language_en_rUS with en). Returns the emptied paths.
+    The updater installs only what a package carries and leaves every other file in /nand/system as it was, so leaving a pack out of the package does not free
+    its room on the watch: v0.5.0 .. v0.8.2 left the 13 MB of packs there, ran out of space while writing the image files and failed (the watch's update log
+    /user/log/ota/ota0N.log: 'remain_space' down to 73 KB, then 'open ... error(-28)' on every later update). The updater deletes the file at an entry's path
+    before it saves the entry ('file delete X', 'file save X'), so each dropped pack stays in the package as a 4-byte file, which frees its room. The entries
+    move to just after the firmware components, ahead of version.ini and every other file, so the room is free before anything else is written, even on a
+    watch whose partition is full. A 4-byte pack fails the firmware's header read (0x2c2132c8: 24 bytes wanted, 'read file failed') and the firmware falls back
+    to language_en.res (0x2c211c3c: 'set language %d failed, use default!'), so en must stay."""
+    import fwd
+    if "en" not in keep: raise Refused("--languages must keep en: the firmware falls back to language_en.res when a pack cannot be read")
     drop = [path for path in p.paths() if LANG_RE.match(path) and LANG_RE.match(path).group(1) not in keep]
     have = {LANG_RE.match(path).group(1) for path in p.paths() if LANG_RE.match(path)}
     if keep - have: raise Refused("no language pack for: %s" % ", ".join(sorted(keep - have)))
     if not drop: return []
-    gone = {p.index[path] for path in drop}
-    rest = [i for i in range(len(p.entries)) if i not in gone]
-    p.entries, p.zips, p.crcs = [p.entries[i] for i in rest], [p.zips[i] for i in rest], [p.crcs[i] for i in rest]
+    for path in drop: p.set_raw(path, LANG_PLACEHOLDER)
+    first = min(i for path, i in p.index.items() if path.startswith("/nand/system/"))
+    moved = [p.index[path] for path in drop]
+    order = list(range(first)) + moved + [i for i in range(first, len(p.entries)) if i not in set(moved)]
+    p.entries, p.zips, p.crcs = [p.entries[i] for i in order], [p.zips[i] for i in order], [p.crcs[i] for i in order]
     p.index = {bytes(e[12:128]).split(b"\0")[0].decode(): i for i, e in enumerate(p.entries)}
-    head = bytearray(p.pkt_head); assert head[70] == len(p.entries) + len(drop) and head[71] == 0, "packet component count not at byte 70"
-    head[70] = len(p.entries); p.pkt_head = bytes(head)
     return drop
 
 
@@ -306,8 +316,8 @@ def parse_languages(spec):
 
 
 # The "free" flash 0x2c3a0524.. is the middle of the stock firmware's .data initialisers: the boot copies 0x2c3a03a4..0x2c3b6ff8 into RAM 0x200e7688..
-# (image header +0x5c..+0x64), so the loader's bytes also become initial values of RAM variables. Loaders up to 38,996 bytes (v0.4.0, v0.5.0) installed on a
-# watch; 46 KB ones (v0.6.0 .. v0.8.1) made the update fail at 25 % and roll back. Stay within what a watch has taken.
+# (image header +0x5c..+0x64), so the loader's bytes also become initial values of RAM variables. That was once blamed for the failed installs; the watch's
+# update log showed the real cause (a full /nand/system, see strip_languages). The limit stays as a guard: no loader larger than this has been tested.
 LOADER_MAX = 38996
 HG_BLOB = os.path.join(ROOT, "fit3", "fw", "dw_hg.bin")                   # the Hangul tables of fit3/fw/face.c (scripts/gen_fit3_fonts.py)
 FLASH_MIN, FLASH_MAX = 10 << 20, 40 << 20                              # what fit3-toolkit f3_flash.py accepts as a package ("a package is about 18 MB")
@@ -349,21 +359,24 @@ def add_fx(p, themes=None):
     return len(frames), sum(len(b) for b in frames.values())
 
 
-def resource_bytes(package):
-    """Unpacked size of the filesystem components (catalogue kind zero)."""
+# Room in /nand/system: installing the stock files left about 10 MB free (the update log of v0.5.0: 'remain_space:10076688' while it replaced the stock
+# language packs). A package may grow the partition by at most this much over the stock layout, which leaves 2 MB for the updater's own work.
+SYSTEM_GROWTH_MAX = 8 << 20
+
+
+def system_growth(package, stock):
+    """bytes the package adds to /nand/system over the stock layout: every resource file at its unpacked size, less what the stock file at the same path held
+    (a file the package does not carry keeps its stock size on the watch, so it counts zero)"""
     import fwd
-    return sum(fwd.zip_usize(z) for entry, z in zip(package.entries, package.zips)
-               if fwd.u16(entry, 0) == 0)
+    old = {path: fwd.zip_usize(stock.zips[i]) for path, i in stock.index.items() if fwd.u16(stock.entries[i], 0) == 0}
+    return sum(fwd.zip_usize(package.zips[i]) - old.get(path, 0) for path, i in package.index.items() if fwd.u16(package.entries[i], 0) == 0)
 
 
-
-
-def check_resource_budget(package, stock_resources, languages):
-    installed = resource_bytes(package)
-    if languages == parse_languages(DEFAULT_LANGUAGES) and installed > stock_resources:
-        raise Refused("English/Korean resource payload exceeds stock size (%d > %d bytes)" %
-                      (installed, stock_resources))
-    return installed
+def check_system_space(package, stock):
+    growth = system_growth(package, stock)
+    if growth > SYSTEM_GROWTH_MAX:
+        raise Refused("the watch's /nand/system would grow by %d bytes over the stock layout (at most %d: about 10 MB is free there)" % (growth, SYSTEM_GROWTH_MAX))
+    return growth
 
 
 def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None, fx=True, fx_themes=None):
@@ -384,23 +397,23 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
     for h in hooks:
         print("  %-42s %#x -> b.w %#x; prologue %s -> trampoline %#x" % (h["label"], h["entry"], h["wrapper"], " ".join("%s:%s" % (k, r.hex()) for k, _, r, _ in h["prologue"]), h["tramp"]))
     for n in notes: print("  note: " + n)
-    stock_resources = resource_bytes(p)
+    stock_pkg = fwd.Package.load(stock)
     before = sum(len(z) for z in p.zips)
     try:
         dropped = strip_languages(p, languages) if languages is not None else []
     except Refused as e:
         sys.exit("refused: %s" % e)
     kept = sorted(path.rsplit("/", 1)[1] for path in p.paths() if LANG_RE.match(path))
-    print("language packs: %d kept (%s), %d dropped, %d -> %d bytes of components" % (len(kept), ", ".join(kept), len(dropped), before, sum(len(z) for z in p.zips)))
+    print("language packs: %d kept (%s), %d emptied to free their room on the watch, %d -> %d bytes of components" % (len(kept) - len(dropped), ", ".join(k for k in kept if "/nand/system/font/" + k not in dropped), len(dropped), before, sum(len(z) for z in p.zips)))
     add_file(p, "/nand/system/image/dw_hg.bin", open(HG_BLOB, "rb").read())   # always: the log shows Hangul with it
     if fx:
         n, raw_bytes = add_fx(p, fx_themes)
         print("image files (CRT animations, helmets): %d in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))
     try:
-        installed = check_resource_budget(p, stock_resources, languages)
+        growth = check_system_space(p, stock_pkg)
     except Refused as e:
         sys.exit("refused: %s" % e)
-    print("Uncompressed resources: %d bytes (stock %d)" % (installed, stock_resources))
+    print("/nand/system on the watch: %+d bytes over the stock layout (at most %d; about 10 MB is free)" % (growth, SYSTEM_GROWTH_MAX))
     if analyze: print("analysis only: nothing written"); return
     loader = fill_trampolines(loader, bp.FREE_START, hooks)
     raw[bp.at(bp.FREE_START):bp.at(lend)] = loader

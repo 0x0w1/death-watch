@@ -201,17 +201,19 @@ class Languages(unittest.TestCase):
              "/nand/system/font/language_en_rUS.res", "/nand/system/font/language_ko.res", "/nand/system/font/language_ja.res",
              "/nand/system/font/language_es_rES.res", "/user/ota/tp/tp_firmware_stx.bin", "/nand/system/version/version.ini"]
 
-    def test_keeps_en_and_ko_with_their_variants(self):
+    def test_keeps_en_and_ko_and_empties_the_rest_first(self):
         import fwd
         p = fake_package(self.PATHS)
         dropped = fw.strip_languages(p, {"en", "ko"})
         self.assertEqual(sorted(d.rsplit("/", 1)[1] for d in dropped), ["language_es_rES.res", "language_ja.res", "language_zh_rCN.res"])
-        keep = [x for x in self.PATHS if "zh" not in x and "ja" not in x and "es_r" not in x]
-        self.assertEqual(p.paths(), keep)
         f = tempfile.NamedTemporaryFile(suffix=".bin", delete=False); f.write(p.to_bytes()); f.close()
         q = fwd.Package.load(f.name)                                              # count, offsets and every CRC agree
-        self.assertEqual(q.paths(), keep)
-        for path in keep: self.assertEqual(q.raw(path), path.encode() * 3)
+        names = [x.rsplit("/", 1)[1] for x in q.paths()]
+        self.assertEqual(len(names), len(self.PATHS))                           # nothing leaves the package: an emptied pack frees its room on the watch
+        first = min(i for i, x in enumerate(q.paths()) if x.startswith("/nand/system/"))
+        self.assertEqual(sorted(names[first:first + 3]), sorted(d.rsplit("/", 1)[1] for d in dropped))   # ahead of every other file in /nand/system
+        for path in self.PATHS:
+            self.assertEqual(q.raw(path), fw.LANG_PLACEHOLDER if path in dropped else path.encode() * 3)
 
     def test_en_is_required_and_codes_must_exist(self):
         p = fake_package(self.PATHS)
@@ -273,15 +275,17 @@ class ImageTheme(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_TK, "fit3-toolkit not found")
 class AddFile(unittest.TestCase):
-    def test_resource_budget_counts_uncompressed_bytes(self):
-        p = fake_package(Languages.PATHS)
-        stock = sum(len(path.encode()) * 3 for path in Languages.PATHS if path.endswith(".res"))
-        self.assertEqual(fw.check_resource_budget(p, stock, {"en", "ko"}), stock)
+    def test_system_growth_counts_unpacked_bytes_over_stock(self):
+        stock = fake_package(Languages.PATHS); p = fake_package(Languages.PATHS)
+        self.assertEqual(fw.system_growth(p, stock), 0)
+        dropped = fw.strip_languages(p, {"en", "ko"})
+        freed = sum(len(d.encode()) * 3 - len(fw.LANG_PLACEHOLDER) for d in dropped)
+        self.assertEqual(fw.system_growth(p, stock), -freed)
         fw.add_file(p, "/nand/system/image/dw_x.bin", bytes(65536))
         self.assertLess(len(p.zips[-1]), 1024)
-        with self.assertRaises(fw.Refused):
-            fw.check_resource_budget(p, stock + 1024, {"en", "ko"})
-        self.assertEqual(fw.resource_bytes(p), stock + 65536)
+        self.assertEqual(fw.check_system_space(p, stock), 65536 - freed)
+        fw.add_file(p, "/nand/system/image/dw_y.bin", bytes(fw.SYSTEM_GROWTH_MAX))
+        with self.assertRaises(fw.Refused): fw.check_system_space(p, stock)
 
     def test_added_file_round_trips(self):
         import fwd
