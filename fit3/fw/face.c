@@ -84,20 +84,45 @@ struct VFont {
 typedef char vfont_is_32_bytes[sizeof(VFont) == 32 ? 1 : -1];
 #endif
 #define PF_BMP 96                                                               /* the largest glyph: PF_CLOCK doubled, 22 x 28 dots */
-typedef struct { VFont f; const PFont *pf; u8 scale, hangul, narrow, pad; u8 bmp[PF_BMP]; } PixFont;   /* narrow: '.' and ' ' take half a cell */
+typedef struct { VFont f; const PFont *pf; void *hg; u8 scale, hangul, narrow, pad; u8 bmp[PF_BMP]; } PixFont;   /* narrow: '.' and ' ' take half a cell; hg: the Hangul file */
 
-/* the 11 rows of a Hangul syllable or jamo from the two-half table of fonts.h (scripts/gen_fit3_hangul.py decode() is the same) */
-static int hg_rows(u32 cp, u16 *r) {
-    const u8 *top, *bot;
+/* ---- Hangul: the large tables are a file on the watch (fit3/fw/dw_hg.bin), read a glyph at a time ----
+ * The loader lives in flash whose bytes the stock firmware also copies into RAM as the initial values of its variables (the boot copies 0x2c3a03a4..0x2c3b6ff8
+ * to 0x200e7688..0x200fe2dc; our "free" flash is the middle of it, zeros in stock). A loader longer than 38,996 bytes (v0.5.0, installed on a watch) made the
+ * update fail at 25 % and roll back, so it stays well under that: the 27 KB of Hangul tables are read from storage through LVGL's file system, and the last
+ * HG_CACHE glyphs are kept. A missing or different file shows '?' for Hangul. */
+#define lv_fs_open(f, path, mode) F(0x2c28c544, u32, (void *, const char *, u32))(f, path, mode)
+#define lv_fs_read(f, buf, n, br) F(0x2c28c274, u32, (void *, void *, u32, u32 *))(f, buf, n, br)
+#define lv_fs_seek(f, pos, wh)    F(0x2c28c424, u32, (void *, u32, u32))(f, pos, wh)
+#define lv_fs_close(f)            F(0x2c28c234, u32, (void *))(f)
+#define HG_PATH "P:/nand/system/image/dw_hg.bin"
+#define HG_CACHE 48
+typedef struct { u32 file[4]; u8 ok, next, pad[2]; u16 cp[HG_CACHE]; u16 rows[HG_CACHE][HG_GLYPH_ROWS]; } HgReader;   /* file: lv_fs_file_t */
+static int hg_read(HgReader *g, u32 off, void *buf, u32 n) {
+    u32 br = 0;
+    return !lv_fs_seek(g->file, off, 0) && !lv_fs_read(g->file, buf, n, &br) && br == n;
+}
+static void hg_open(HgReader *g) {
+    fill8(g, 0, sizeof *g);
+    if (lv_fs_open(g->file, HG_PATH, 2)) return;                                /* LV_FS_MODE_RD */
+    u32 h[2] = { 0, 0 };
+    if (hg_read(g, 0, h, 8) && h[0] == HGF_MAGIC && h[1] == HGF_CRC) g->ok = 1; else lv_fs_close(g->file);
+}
+static void hg_close(HgReader *g) { if (g->ok) lv_fs_close(g->file); g->ok = 0; }
+/* the 11 rows of a Hangul syllable or jamo (scripts/gen_fit3_hangul.py decode() is the same algorithm) */
+static int hg_rows(HgReader *g, u32 cp, u16 *r) {
+    if (!g || !tx_hangul(cp)) return 0;
+    for (u32 i = 0; i < HG_CACHE; i++) if (g->cp[i] == cp) { mcopy(r, g->rows[i], sizeof g->rows[i]); return 1; }
+    if (!g->ok) return 0;
+    u8 t[HG_GLYPH_ROWS];                                                        /* the row indices: 6 of the top, 5 of the bottom */
     if (cp - 0xac00u < 11172u) {
-        u32 s = cp - 0xac00u, lv = s / 28u, v = lv % 21u, b = HG_SYL[s];
-        top = HG_TOP[HG_LV_TOP[HG_LV_START[lv] + (b & 7u)]];
-        bot = HG_BOT[HG_VT_BOT[HG_VT_START[v * 28u + s % 28u] + (b >> 3)]];
-    } else if (cp - 0x3131u < 51u) {
-        top = HG_JAMO[cp - 0x3131u]; bot = top + HG_TOP_ROWS;
-    } else return 0;
-    for (u32 i = 0; i < HG_TOP_ROWS; i++) r[i] = HG_ROWS[top[i]];
-    for (u32 i = HG_TOP_ROWS; i < HG_GLYPH_ROWS; i++) r[i] = HG_ROWS[bot[i - HG_TOP_ROWS]];
+        u32 s = cp - 0xac00u, lv = s / 28u, v = lv % 21u; u8 b = 0; u16 ti = 0, bi = 0;
+        if (!hg_read(g, HGF_SYL + s, &b, 1) || !hg_read(g, HGF_LV_TOP + 2u * (HG_LV_START[lv] + (b & 7u)), &ti, 2)
+            || !hg_read(g, HGF_VT_BOT + 2u * (HG_VT_START[v * 28u + s % 28u] + (u32)(b >> 3)), &bi, 2)
+            || !hg_read(g, HGF_TOP + 6u * ti, t, 6) || !hg_read(g, HGF_BOT + 5u * bi, t + 6, 5)) return 0;
+    } else if (!hg_read(g, HGF_JAMO + 11u * (cp - 0x3131u), t, 11)) return 0;
+    for (u32 i = 0; i < HG_GLYPH_ROWS; i++) r[i] = HG_ROWS[t[i]];
+    g->cp[g->next] = (u16)cp; mcopy(g->rows[g->next], r, sizeof g->rows[0]); g->next = (u8)((g->next + 1) % HG_CACHE);
     return 1;
 }
 static i32 pf_find(const PFont *pf, u32 cp) {
@@ -109,7 +134,7 @@ static i32 pf_index(const PFont *pf, u32 cp) { i32 k = pf_find(pf, cp); if (k < 
 static int pf_glyph(const VFont *f, VGlyph *g, u32 letter, u32 next) {
     (void)next;
     const PixFont *p = (const PixFont *)f; u32 s = p->scale;
-    if (p->hangul && tx_hangul(letter)) {                                       /* 12 x 11 dots; the baseline is above the last two rows */
+    if (p->hangul && tx_hangul(letter) && p->hg && ((HgReader *)p->hg)->ok) {  /* 12 x 11 dots; the baseline is above the last two rows */
         g->adv_w = (u16)(12 * s); g->box_w = (u16)(12 * s); g->box_h = (u16)(11 * s); g->ofs_x = 0; g->ofs_y = (short)(-2 * (i32)s);
     } else {
         const PFont *pf = p->pf;
@@ -121,9 +146,9 @@ static int pf_glyph(const VFont *f, VGlyph *g, u32 letter, u32 next) {
 }
 static const u8 *pf_bitmap(const VFont *f, u32 letter) {
     PixFont *p = (PixFont *)f; u32 s = p->scale, w, h; u16 rows[16];
-    if (p->hangul && hg_rows(letter, rows)) { w = 12; h = 11; }
+    if (p->hangul && hg_rows((HgReader *)p->hg, letter, rows)) { w = 12; h = 11; }
     else {
-        const PFont *pf = p->pf; const u8 *b = pf->bits + (u32)pf_index(pf, letter) * pf->h * pf->bpr; w = pf->w; h = pf->h;
+        const PFont *pf = p->pf; const u8 *b = pf->bits + (u32)pf_index(pf, tx_hangul(letter) ? '?' : letter) * pf->h * pf->bpr; w = pf->w; h = pf->h;
         for (u32 y = 0; y < h; y++) { u32 r = 0; for (u32 k = 0; k < pf->bpr; k++) r = r << 8 | b[y * pf->bpr + k]; rows[y] = (u16)r; }
     }
     fill8(p->bmp, 0, PF_BMP); u32 bit = 0;                                       /* rows of dots, most significant bit first, no padding between rows */
@@ -160,6 +185,7 @@ typedef struct {
     u8 fx_kind, fx_i, fx_n, spin_i; u32 fx_t, fx_ms, spin_t; u8 spinning, pad2[3];
     char c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
     PixFont f_clock2, f_pct, f_small2, f_label, f_tab, f_log;
+    HgReader hg;
 } Face;
 
 /* ---- small helpers ---- */
@@ -391,9 +417,11 @@ static Face *face_create(lv_obj_t *root) {
     Face *s = (Face *)app_malloc(sizeof(Face)); if (!s) return 0;
     fill8(s, 0, sizeof(Face));
     s->rec = (u8 *)app_malloc(NOTICE_REC_SIZE);
+    hg_open(&s->hg);
     s->now = lv_tick_get(); settings_load(s);
     const void *F_CLOCK2 = pf_init(&s->f_clock2, &PF_CLOCK, 2, 0, 0), *F_PCT = pf_init(&s->f_pct, &PF_CLOCK, 1, 0, 0), *F_SMALL2 = pf_init(&s->f_small2, &PF_SMALL, 2, 0, 1);
     const void *F_LABEL = pf_init(&s->f_label, &PF_LABEL, 1, 0, 1), *F_TAB = pf_init(&s->f_tab, &PF_TAB, 1, 0, 0), *F_LOG = pf_init(&s->f_log, &PF_LOG, 1, 1, 0);
+    s->f_log.hg = &s->hg;
 
     set_bg_color(root, PAPER); set_bg_opa(root, 255);
     s->head = mk_text(root, 14, 15, 170, F_TAB, WHITE_INK, ALIGN_LEFT, "");
@@ -460,5 +488,6 @@ static void face_destroy(Face *s) {
     if (s->timer) lv_timer_del(s->timer);
     if (s->dirty) settings_save(s);
     if (s->rec) app_free(s->rec);
+    hg_close(&s->hg);
     app_free(s);
 }

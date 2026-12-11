@@ -141,17 +141,27 @@ def notice(theme):
     return frames
 
 
+def indexed_image(img):
+    """the frames with few colours (the dot, the line, the dimmed emblem) in LVGL's 8-bit indexed format (cf 10, BGRA palette): the same picture, a quarter of the size"""
+    from PIL import Image
+    indexed = img.convert("RGB").quantize(colors=256, dither=Image.Dither.NONE)
+    palette = bytes(indexed.getpalette()).ljust(768, b"\0")
+    bgra = b"".join(bytes((b, g, r, 255)) for r, g, b in zip(palette[::3], palette[1::3], palette[2::3]))
+    return struct.pack("<I", 10 | img.width << 10 | img.height << 21) + bgra + indexed.tobytes()
+
+
+FULL = {("b", 3), ("b", 4), ("b", 5), ("b", 6), ("n", 0), ("n", 1)}   # the static-noise frames: a palette would band them
+
+
 def generate():
-    """{file name: bytes} of every frame"""
+    """{file name: bytes} of every frame. The noisy frames (FULL) stay RGB565, the rest go 8-bit indexed:
+    with the RGB565 helmets of v0.7.0 that keeps the resources under stock and the package over f3_flash's 10 MiB."""
+    from PIL import Image
     out = {}
     for theme in range(len(THEMES)):
-        for i, b in enumerate(boot(theme)):
-            if i in (0, 1, FX_BOOT - 1):
-                from PIL import Image
-                from gen_fit3_helmet import encode as indexed_image
-                b = indexed_image(Image.fromarray(decode(b)))
-            out[name("b", theme, i)] = b
-        for i, b in enumerate(notice(theme)): out[name("n", theme, i)] = b
+        for kind, frames in (("b", boot(theme)), ("n", notice(theme))):
+            for i, b in enumerate(frames):
+                out[name(kind, theme, i)] = b if (kind, i) in FULL else indexed_image(Image.fromarray(decode(b)))
     return out
 
 

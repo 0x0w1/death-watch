@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""gen_fit3_fonts.py: the pixel font tables of the Fit3 firmware mode (fit3/fw/fonts.h).
+"""gen_fit3_fonts.py: the pixel font tables of the Fit3 firmware mode (fit3/fw/fonts.h, and the Hangul file fit3/fw/dw_hg.bin).
 
     scripts/fetch_fit3_fonts.sh && python3 -I scripts/gen_fit3_fonts.py      # make fit3-fonts
     python3 -I scripts/gen_fit3_fonts.py --check                             # exit 1 when fit3/fw/fonts.h is not what this script makes
@@ -17,6 +17,8 @@ FONTS = os.path.join(ROOT, "build", "fonts")
 JB = os.path.join(FONTS, "JetBrainsMono.ttf")
 FUSION = os.path.join(FONTS, "fusion-pixel-12px-monospaced-ko.ttf")
 OUT = os.path.join(ROOT, "fit3", "fw", "fonts.h")
+HG_BLOB = os.path.join(ROOT, "fit3", "fw", "dw_hg.bin")     # the large Hangul tables, a file on the watch (/nand/system/image/dw_hg.bin)
+HG_MAGIC = 0x47485744                                         # "DWHG"
 DIGITS = "0123456789"
 UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 MONTHS = "Jan.Feb.Mar.Apr.May.Jun.Jul.Aug.Sep.Oct.Nov.Dec."
@@ -77,19 +79,48 @@ def generate():
     glyphs = hg.render(FUSION); t = hg.build(glyphs)
     bad = [cp for cp in glyphs if hg.decode(t, cp) != glyphs[cp]]
     if bad: raise SystemExit("Hangul not lossless: U+%04X" % bad[0])
-    L.append(hg.emit(t, "Fusion Pixel 12px Monospaced KR", "Fusion Pixel Font (Hangul from Galmuri), Copyright (c) 2022 TakWolf, SIL Open Font License 1.1 (third_party/FusionPixel-OFL.txt)").rstrip("\n"))
-    return "\n".join(L) + "\n", sizes, hg.table_bytes(t)
+    lines, blob = hangul_split(t)
+    L += lines
+    return "\n".join(L) + "\n", sizes, hg.table_bytes(t), blob
+
+
+def hangul_split(t):
+    """The Hangul tables of scripts/gen_fit3_hangul.py, split in two. The firmware code lives in flash whose bytes the stock firmware also copies into RAM as
+    initial values (fit3/fw/README.md, "로더 크기"), so the loader must stay small: only the row patterns and the two start tables (2.4 KB) stay in fonts.h; the
+    syllable table, the top/bottom lists and the halves (27 KB) go to a file on the watch that fit3/fw/face.c reads a glyph at a time (with a cache).
+    File: u32 magic, u32 crc32 of the rest, then SYL, LV_TOP (u16), VT_BOT (u16), TOP (6 bytes each), BOT (5 each), JAMO (11 each) at the offsets fonts.h names."""
+    import struct, zlib
+    parts = [("SYL", bytes(t["syl"])), ("LV_TOP", struct.pack("<%dH" % len(t["lv_top"]), *t["lv_top"])),
+             ("VT_BOT", struct.pack("<%dH" % len(t["vt_bot"]), *t["vt_bot"])), ("TOP", b"".join(bytes(x) for x in t["tops"])),
+             ("BOT", b"".join(bytes(x) for x in t["bots"])), ("JAMO", b"".join(bytes(x) for x in t["jamo"]))]
+    body = b""; offs = {}
+    for n, b in parts: offs[n] = 8 + len(body); body += b
+    crc = zlib.crc32(body) & 0xffffffff
+    blob = struct.pack("<II", HG_MAGIC, crc) + body
+    def arr(ctype, name, vals, per=24, fmt="%d"):
+        out = ["static const %s %s[%d] = {" % (ctype, name, len(vals))]
+        for i in range(0, len(vals), per): out.append("    " + ", ".join(fmt % v for v in vals[i:i + per]) + ",")
+        return out + ["};"]
+    L = ["/* Hangul: Fusion Pixel 12px Monospaced KR (Hangul from Galmuri; Copyright (c) 2022 TakWolf, SIL Open Font License 1.1, third_party/FusionPixel-OFL.txt),",
+         " * 11,172 syllables U+AC00..U+D7A3 and 51 jamo U+3131..U+3163, 11 rows of 12 dots each (bit 11 = left), exactly as the font draws them at 12 px.",
+         " * Here: the rows and the start tables; the rest is fit3/fw/dw_hg.bin (%d bytes) at the offsets below. */" % len(blob),
+         "#define HG_TOP_ROWS 6", "#define HG_GLYPH_ROWS 11", "#define HG_DOTS 12",
+         "#define HGF_MAGIC 0x%08xu" % HG_MAGIC, "#define HGF_CRC 0x%08xu" % crc, "#define HGF_SIZE %d" % len(blob)]
+    L += ["#define HGF_%s %d" % (n, offs[n]) for n, _ in parts]
+    L += arr("u16", "HG_ROWS", t["rows"], 16, "0x%03x") + arr("u16", "HG_LV_START", t["lv_start"]) + arr("u16", "HG_VT_START", t["vt_start"])
+    return L, blob
 
 
 def main(argv):
     for p in (JB, FUSION):
         if not os.path.isfile(p): raise SystemExit("%s missing: run scripts/fetch_fit3_fonts.sh" % p)
-    text, sizes, hbytes = generate()
+    text, sizes, hbytes, blob = generate()
     if "--check" in argv:
-        same = os.path.isfile(OUT) and open(OUT, encoding="utf-8").read() == text
+        same = os.path.isfile(OUT) and open(OUT, encoding="utf-8").read() == text and os.path.isfile(HG_BLOB) and open(HG_BLOB, "rb").read() == blob
         print("%s: %s" % (os.path.relpath(OUT, ROOT), "up to date" if same else "OUT OF DATE (run scripts/gen_fit3_fonts.py)")); return 0 if same else 1
-    open(OUT, "w", encoding="utf-8").write(text)
-    print("wrote %s: %s; Hangul %d bytes" % (os.path.relpath(OUT, ROOT), ", ".join("%s %dx%d" % (n, w, h) for n, (w, h, _) in sizes.items()), hbytes))
+    open(OUT, "w", encoding="utf-8").write(text); open(HG_BLOB, "wb").write(blob)
+    print("wrote %s: %s; Hangul %d bytes (%s: %d bytes)" % (os.path.relpath(OUT, ROOT), ", ".join("%s %dx%d" % (n, w, h) for n, (w, h, _) in sizes.items()), hbytes,
+                                                            os.path.relpath(HG_BLOB, ROOT), len(blob)))
     return 0
 
 

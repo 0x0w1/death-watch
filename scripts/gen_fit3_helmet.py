@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render the six approved helmet portraits into rotating indexed-color watch sprites.
+"""Render the six approved helmet portraits into rotating RGB565 watch sprites (the v0.7.0 design: every colour of the atlas kept).
 
 Usage: python3 -I scripts/gen_fit3_helmet.py <output-directory>
 """
@@ -11,6 +11,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 W_, H_ = 64, 74
@@ -23,12 +24,19 @@ def name(theme, i): return "dw_h%d%02d.bin" % (theme, i)
 
 
 def encode(img):
-    """Encode the opaque panel in LVGL's 8-bit indexed format (BGRA palette)."""
-    indexed = img.convert("RGB").quantize(colors=256, dither=Image.Dither.NONE)
-    palette = bytes(indexed.getpalette()).ljust(768, b"\0")
-    bgra = b"".join(bytes((b, g, r, 255)) for r, g, b in zip(palette[::3], palette[1::3], palette[2::3]))
-    return struct.pack("<I", 10 | img.width << 10 | img.height << 21) + bgra + indexed.tobytes()
+    """an RGBA sprite -> an LVGL image file on black (cf 4, RGB565 little endian). An 8-bit palette (v0.8.0) lost colours of the portraits."""
+    a = np.asarray(img.convert("RGBA"), np.float32); rgb = a[..., :3] * (a[..., 3:4] / 255.0)
+    px = (rgb[..., 0].astype(np.uint16) >> 3) << 11 | (rgb[..., 1].astype(np.uint16) >> 2) << 5 | (rgb[..., 2].astype(np.uint16) >> 3)
+    return struct.pack("<I", 4 | img.width << 10 | img.height << 21) + px.astype("<u2").tobytes()
 
+
+
+def indexed(img):
+    """the header plates in LVGL's 8-bit indexed format (cf 10, BGRA palette): at most 7 levels off RGB565, half the size"""
+    q = img.convert("RGB").quantize(colors=256, dither=Image.Dither.NONE)
+    pal = bytes(q.getpalette()).ljust(768, b"\0")
+    bgra = b"".join(bytes((b, g, r, 255)) for r, g, b in zip(pal[::3], pal[1::3], pal[2::3]))
+    return struct.pack("<I", 10 | img.width << 10 | img.height << 21) + bgra + q.tobytes()
 
 
 ATLAS = Path(__file__).resolve().parents[1] / "fit3/concepts/helmet-spin-atlas.png"
@@ -67,7 +75,7 @@ def generate(cache=None):
         plates = image.convert("RGB")
     for theme, (x, y, w, h, rest) in enumerate(PORTRAITS):
         header = plates.crop((0, theme*283, 256, (theme+1)*283))
-        frames[f"dw_p{theme}00.bin"] = encode(header)
+        frames[f"dw_p{theme}00.bin"] = indexed(header)
         rest_box = sprite(theme, rest).convert("L").point(lambda v: 255 if v > 9 else 0).getbbox()
         scale = min(w/(rest_box[2]-rest_box[0]), h/(rest_box[3]-rest_box[1]))
         # Keep the pivot and scale fixed through all 16 angles.
@@ -77,7 +85,7 @@ def generate(cache=None):
         for i in range(FRAMES):
             filename = name(theme, i)
             path = directory / filename if directory else None
-            if path and path.exists() and path.stat().st_size == 4+1024+w*h:
+            if path and path.exists() and path.stat().st_size == 4+2*w*h:
                 frames[filename] = path.read_bytes()
             else:
                 portrait = sprite(theme, (i+rest) % FRAMES).resize(size, Image.Resampling.NEAREST)

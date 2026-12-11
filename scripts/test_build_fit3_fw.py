@@ -261,7 +261,9 @@ class Fonts(unittest.TestCase):
         self.assertEqual(cw * 2, 14)                                              # TX_CW_ASCII of text.h
 
     def test_header_is_current(self):
-        self.assertEqual(open(self.gf.OUT, encoding="utf-8").read(), self.gf.generate()[0], "run scripts/gen_fit3_fonts.py")
+        text, _, _, blob = self.gf.generate()
+        self.assertEqual(open(self.gf.OUT, encoding="utf-8").read(), text, "run scripts/gen_fit3_fonts.py")
+        self.assertEqual(open(self.gf.HG_BLOB, "rb").read(), blob, "run scripts/gen_fit3_fonts.py")
 
 
 class ImageTheme(unittest.TestCase):
@@ -384,6 +386,7 @@ class Loader(unittest.TestCase):
     def test_build(self):
         blob, syms = fw.compile_loader(TK, tempfile.mkdtemp(prefix="dw_fw_test_"))
         self.assertLess(len(blob), 0xF3FC)
+        self.assertLessEqual(len(blob), fw.LOADER_MAX)                          # its flash is also RAM initial values: within what a watch has installed
         self.assertEqual(syms["home_create"], 0x2c3a0524)                                    # first in the image
         t = syms["DW_TRAMP"] - 0x2c3a0524
         self.assertEqual(t % 4, 0)

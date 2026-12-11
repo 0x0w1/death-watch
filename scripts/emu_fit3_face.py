@@ -206,6 +206,7 @@ def main(argv):
     click(menu_key("CLOCK: 12H"))
     e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000); run(2)
     check(by_text("21:15:30") and not by_text("PM") and by_text("SKULL"), "RITES clock toggle retains helmet")
+    check("dw_hg.bin" in opened, "the Hangul tables were read from /nand/system/image/dw_hg.bin")
     print("%d of %d checks passed" % (sum(res), len(res)))
     return 0 if all(res) else 1
 

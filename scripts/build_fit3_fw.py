@@ -305,6 +305,11 @@ def parse_languages(spec):
     return codes
 
 
+# The "free" flash 0x2c3a0524.. is the middle of the stock firmware's .data initialisers: the boot copies 0x2c3a03a4..0x2c3b6ff8 into RAM 0x200e7688..
+# (image header +0x5c..+0x64), so the loader's bytes also become initial values of RAM variables. Loaders up to 38,996 bytes (v0.4.0, v0.5.0) installed on a
+# watch; 46 KB ones (v0.6.0 .. v0.8.1) made the update fail at 25 % and roll back. Stay within what a watch has taken.
+LOADER_MAX = 38996
+HG_BLOB = os.path.join(ROOT, "fit3", "fw", "dw_hg.bin")                   # the Hangul tables of fit3/fw/face.c (scripts/gen_fit3_fonts.py)
 FLASH_MIN, FLASH_MAX = 10 << 20, 40 << 20                              # what fit3-toolkit f3_flash.py accepts as a package ("a package is about 18 MB")
 FX_TEMPLATE = "/nand/system/font/language_en.res"                         # the entry whose kind and attribute an added file takes (a plain file under /nand/system)
 
@@ -351,6 +356,8 @@ def resource_bytes(package):
                if fwd.u16(entry, 0) == 0)
 
 
+
+
 def check_resource_budget(package, stock_resources, languages):
     installed = resource_bytes(package)
     if languages == parse_languages(DEFAULT_LANGUAGES) and installed > stock_resources:
@@ -370,6 +377,8 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
         sys.exit("refused: %s" % e)
     lend = bp.FREE_START + len(loader)
     if lend > bp.FREE_END: sys.exit("the loader (%d bytes) does not fit the free flash (%d bytes)" % (len(loader), bp.FREE_END - bp.FREE_START))
+    if len(loader) > LOADER_MAX:
+        sys.exit("refused: the loader is %d bytes, more than the %d a watch has installed (its flash is also RAM initial values: see LOADER_MAX)" % (len(loader), LOADER_MAX))
     if any(orig[bp.at(bp.FREE_START):bp.at(lend)]): sys.exit("the free flash %#x..%#x is not empty: not a stock image?" % (bp.FREE_START, lend))
     print("loader: %d bytes at %#x..%#x (%d of %d bytes of free flash)" % (len(loader), bp.FREE_START, lend, len(loader), bp.FREE_END - bp.FREE_START))
     for h in hooks:
@@ -383,6 +392,7 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
         sys.exit("refused: %s" % e)
     kept = sorted(path.rsplit("/", 1)[1] for path in p.paths() if LANG_RE.match(path))
     print("language packs: %d kept (%s), %d dropped, %d -> %d bytes of components" % (len(kept), ", ".join(kept), len(dropped), before, sum(len(z) for z in p.zips)))
+    add_file(p, "/nand/system/image/dw_hg.bin", open(HG_BLOB, "rb").read())   # always: the log shows Hangul with it
     if fx:
         n, raw_bytes = add_fx(p, fx_themes)
         print("image files (CRT animations, helmets): %d in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))

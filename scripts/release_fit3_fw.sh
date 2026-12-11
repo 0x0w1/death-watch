@@ -10,7 +10,8 @@
 # --variant test1    a test package instead of the release: every stock language pack and no image file at all (the stock layout: tells whether the image
 #                    files stop the install)
 # --variant test2    every stock language pack and the image files of theme 0 only (29 new files, 2.6 MB on the watch: tells new files from free space)
-#                    Test packages keep the Bluetooth patches (the watch stays flashable from a PC) and may be 10 MiB .. 40 MiB.
+#                    Every package keeps the Bluetooth patches (the watch stays flashable from a PC; v0.5.0, the last one a watch installed before v0.8.2, had them).
+#                    Test packages may be 10 MiB .. 40 MiB.
 #
 # A release package must be 10 MiB (what fit3-toolkit f3_flash.py accepts) .. 12 MB (DW_FW_MAX_BYTES).
 # Drive layout: DeathWatch/<tag> in My Drive (DW_GDRIVE_FOLDER), made on first use, with
@@ -57,7 +58,7 @@ if [[ -z "$tag" ]]; then
   tag="untagged"
 fi
 case "$variant" in
-  "") build_args=(--no-bluetooth-patches); bt=False; langs="en,ko"; images="all" ;;
+  "") build_args=(--languages en,ko); bt=True;  langs="en,ko"; images="all" ;;
   test1) build_args=(--languages all --no-fx); bt=True; langs="all"; images="none"; size_max=$((40 << 20)) ;;
   test2) build_args=(--languages all --fx-themes 0); bt=True; langs="all"; images="theme 0"; size_max=$((40 << 20)) ;;
   *) fail "unknown --variant $variant (test1, test2)" ;;
