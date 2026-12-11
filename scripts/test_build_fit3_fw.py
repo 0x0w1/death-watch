@@ -283,9 +283,19 @@ class AddFile(unittest.TestCase):
         self.assertEqual(fw.system_growth(p, stock), -freed)
         fw.add_file(p, "/nand/system/image/dw_x.bin", bytes(65536))
         self.assertLess(len(p.zips[-1]), 1024)
-        self.assertEqual(fw.check_system_space(p, stock), 65536 - freed)
+        self.assertEqual(fw.system_growth(p, stock), 65536 - freed)
+        with self.assertRaises(fw.Refused): fw.check_system_space(p, stock)   # a full watch (the v0.5.0 leftovers) has no room for 64 KB more
         fw.add_file(p, "/nand/system/image/dw_y.bin", bytes(fw.SYSTEM_GROWTH_MAX))
         with self.assertRaises(fw.Refused): fw.check_system_space(p, stock)
+
+    def test_install_walk_frees_room_before_it_writes(self):
+        stock = fake_package(Languages.PATHS); p = fake_package(Languages.PATHS)
+        fw.strip_languages(p, {"en", "ko"})                                       # the emptied packs come first: room is freed before anything grows
+        fw.add_file(p, "/nand/system/image/dw_x.bin", bytes(100))
+        low, at, end = fw.install_walk(p, stock, 0)
+        self.assertNotEqual(at, "/nand/system/image/dw_x.bin")                   # the new file fits in the room the packs left
+        q = fake_package(Languages.PATHS); fw.add_file(q, "/nand/system/image/dw_x.bin", bytes(100))
+        low, at, _ = fw.install_walk(q, stock, 0); self.assertLess(low, -99); self.assertEqual(at, "/nand/system/image/dw_x.bin")   # a full watch cannot take a new file
 
     def test_added_file_round_trips(self):
         import fwd

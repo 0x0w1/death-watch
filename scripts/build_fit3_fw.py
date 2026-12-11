@@ -372,11 +372,38 @@ def system_growth(package, stock):
     return sum(fwd.zip_usize(package.zips[i]) - old.get(path, 0) for path, i in package.index.items() if fwd.u16(package.entries[i], 0) == 0)
 
 
+SYSTEM_FREE = 10076688           # free bytes in /nand/system with the stock files installed (the update log: 'remain_space:10076688')
+SYSTEM_RESERVE = 2 << 20         # left free at every step of an install on a watch in the stock state
+# what the failed v0.5.0 install left in /nand/system/image (its update log): a watch in this state had 0 bytes free
+V050_LEFTOVER = {"/nand/system/image/" + n: 205828 for n in ["dw_b%d%02d.bin" % (t, i) for t in range(3) for i in range(14)] + ["dw_n%03d.bin" % i for i in range(6)]}
+
+
+def install_walk(package, stock, free, extra=None):
+    """replays the updater over /nand/system in package order ('file delete X', 'file save X' compressed, then unpacked in place) from `free` bytes free, with
+    the stock files and `extra` {path: size} on the watch; -> (lowest free bytes at any step, the path where it happened, free bytes at the end)"""
+    import fwd
+    files = {path: fwd.zip_usize(stock.zips[i]) for path, i in stock.index.items() if fwd.u16(stock.entries[i], 0) == 0}
+    files.update(extra or {}); low, at = free, None
+    for path, i in package.index.items():
+        if fwd.u16(package.entries[i], 0): continue
+        free += files.get(path, 0); size = fwd.zip_usize(package.zips[i])
+        if free - max(size, len(package.zips[i])) < low: low, at = free - max(size, len(package.zips[i])), path
+        free -= size; files[path] = size
+    return low, at, free
+
+
 def check_system_space(package, stock):
+    """the mandatory space check of every package (AGENTS.md): growth over stock, and the install replayed on a stock-state watch and on a full one"""
     growth = system_growth(package, stock)
     if growth > SYSTEM_GROWTH_MAX:
         raise Refused("the watch's /nand/system would grow by %d bytes over the stock layout (at most %d: about 10 MB is free there)" % (growth, SYSTEM_GROWTH_MAX))
-    return growth
+    low, at, end = install_walk(package, stock, SYSTEM_FREE)
+    if low < SYSTEM_RESERVE:
+        raise Refused("on a stock-state watch /nand/system would fall to %d bytes free at %s (keep %d): put the entries that free room first" % (low, at, SYSTEM_RESERVE))
+    full_low, full_at, full_end = install_walk(package, stock, 0, V050_LEFTOVER)
+    if full_low < 0:
+        raise Refused("on a full watch (the v0.5.0 leftovers) the install would need %d more bytes at %s" % (-full_low, full_at))
+    return growth, low, end, full_end
 
 
 def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, languages=None, fx=True, fx_themes=None):
@@ -410,10 +437,11 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
         n, raw_bytes = add_fx(p, fx_themes)
         print("image files (CRT animations, helmets): %d in /nand/system/image (%d bytes on the watch), %d bytes of components now" % (n, raw_bytes, sum(len(z) for z in p.zips)))
     try:
-        growth = check_system_space(p, stock_pkg)
+        growth, low, end, full_end = check_system_space(p, stock_pkg)
     except Refused as e:
         sys.exit("refused: %s" % e)
-    print("/nand/system on the watch: %+d bytes over the stock layout (at most %d; about 10 MB is free)" % (growth, SYSTEM_GROWTH_MAX))
+    print("/nand/system on the watch: %+d bytes over the stock layout (at most %d); install replayed from %d free: lowest %d, end %d; from a full watch: end %d"
+          % (growth, SYSTEM_GROWTH_MAX, SYSTEM_FREE, low, end, full_end))
     if analyze: print("analysis only: nothing written"); return
     loader = fill_trampolines(loader, bp.FREE_START, hooks)
     raw[bp.at(bp.FREE_START):bp.at(lend)] = loader

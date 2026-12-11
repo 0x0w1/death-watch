@@ -19,8 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import build_fit3_fw as B
 
-# the files the failed v0.5.0 install left in /nand/system/image (its update log, in order)
-LEFTOVER = (["dw_b%d%02d.bin" % (t, i) for t in range(3) for i in range(14)] + ["dw_n%03d.bin" % i for i in range(6)])
+LEFTOVER = [path.rsplit("/", 1)[1] for path in B.V050_LEFTOVER]   # the files the failed v0.5.0 install left in /nand/system/image (its update log, in order)
 PLACEHOLDER = b"\0\0\0\0"
 
 
