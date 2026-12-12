@@ -58,7 +58,7 @@ if [[ -z "$tag" ]]; then
   tag="untagged"
 fi
 case "$variant" in
-  "") build_args=(--languages en,ko); bt=True;  langs="en,ko"; images="all" ;;
+  "") build_args=(--languages en,ko --no-bluetooth-patches); bt=False;  langs="en,ko"; images="all" ;;
   test1) build_args=(--languages all --no-fx); bt=True; langs="all"; images="none"; size_max=$((40 << 20)) ;;
   test2) build_args=(--languages all --fx-themes 0); bt=True; langs="all"; images="theme 0"; size_max=$((40 << 20)) ;;
   *) fail "unknown --variant $variant (test1, test2)" ;;

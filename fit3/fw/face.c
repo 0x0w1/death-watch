@@ -19,6 +19,8 @@
    ('EVT_SYSTEM_CHARGER status:%d, percent:%d, ...' converts that same s0). Its getter 0x2c0eacd8 returns the float in s0, which this soft-float
    loader cannot take (read as an integer it gave garbage, shown as 0 %), so the record is copied with the store's own reader and the float decoded here. */
 #define store_read(key, buf, n)                F(0x2c0eaeec, void, (u32, void *, u32))(key, buf, n)   /* n must be the record size, or it asserts */
+#define steps_today() F(0x2c0c8d78, u32, (void))() /* synced daily base + live pedometer, as in fit3/vox.c */
+#define STATUS_MS 1000u
 #define BAT_KEY 0x30
 #define BAT_SIZE 36
 #define BAT_PERCENT 0x14
@@ -56,9 +58,9 @@ static const u16 FACE_INK[THEMES] = { 0x74ff, 0xfbae, 0xedea, 0x6ed9, 0xd5b0, 0x
 /* Coordinates in the approved 256 x 402 layouts. */
 typedef struct { u8 hx, hy, dx, dy, bx, by, centered; } Layout;
 static const Layout LAYOUT[THEMES] = {
-    {49,54,16,199,181,18,0}, {90,57,21,200,185,18,0},
-    {52,142,14,58,182,59,0}, {69,56,0,200,183,18,1},
-    {62,147,16,64,183,18,0}, {58,54,0,202,183,18,1},
+    {69,70,16,199,181,18,0}, {109,74,21,200,185,18,0},
+    {71,158,14,58,182,59,0}, {84,71,0,200,183,18,1},
+    {78,163,16,64,183,18,0}, {76,71,0,202,183,18,1},
 };
 #define C_BRASS 0xb449
 #define C_BRASSD 0x5a24
@@ -72,7 +74,7 @@ static const Layout LAYOUT[THEMES] = {
 #define FX_NOTE_MS 90
 #define FX_BOOT_UNTIL 120000u                                                   /* the boot animation: a face made this soon after boot */
 #define SPIN_FRAMES 16
-#define SPIN_MS 60
+#define SPIN_MS (2000u / SPIN_FRAMES)
 
 static const u8 PRESET_MIN[6] = { 0, 1, 3, 5, 10, 25 };
 static const char *const MONTHS[12] = { "Jan.", "Feb.", "Mar.", "Apr.", "May", "Jun.", "Jul.", "Aug.", "Sep.", "Oct.", "Nov.", "Dec." };
@@ -185,11 +187,11 @@ typedef struct {
     u32 ch_ms, ch_ref, now, last_buzz, last_scan, dirty_t;
     u32 seen[SEEN], seen_n; u8 *rec;
     char tmp[128], vox_hm[6];
-    lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *rule, *logtitle, *voxhdr, *row[ROWS], *logpad;
+    lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS], *logpad;
     lv_obj_t *tab[3], *tab_lab[3], *big, *sub, *key[2], *key_lab[2], *fx;
-    lv_timer_t *timer;
-    u8 fx_kind, fx_i, fx_n, spin_i; u32 fx_t, fx_ms, spin_t; u8 spinning, pad2[3];
-    char c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
+    lv_timer_t *timer, *spin_timer;
+    u8 fx_kind, fx_i, fx_n, spin_i; u32 fx_t, fx_ms, spin_t, status_t;
+    char c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_steps[20], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
     PixFont f_clock2, f_pct, f_small2, f_label, f_tab, f_log;
     HgReader hg;
 } Face;
@@ -226,17 +228,22 @@ static void fx_start(Face *s, u8 kind, u32 frames, u32 ms) {
     s->fx_kind = kind; s->fx_n = (u8)frames; s->fx_i = 0; s->fx_ms = ms; s->fx_t = s->now;
     img_file(s->fx, kind, s->theme, 0); show(s->fx, 1);
 }
-static void spin_start(Face *s) { s->spinning = 1; s->spin_i = 0; s->spin_t = s->now; }
+static void spin_tick(lv_timer_t *tm) {
+    Face *s = (Face *)timer_user_data(tm);
+    u32 frames = (lv_tick_get() - s->spin_t) / SPIN_MS;
+    s->spin_t += frames * SPIN_MS;
+    u8 next = (u8)((s->spin_i + frames) % SPIN_FRAMES);
+    if (next != s->spin_i) {
+        s->spin_i = next;
+        img_file(s->helm, 'h', s->theme, next);
+    }
+}
 static void anim_step(Face *s) {
     if (s->fx_n && s->now - s->fx_t >= s->fx_ms) {
         s->fx_t = s->now;
         if (++s->fx_i < s->fx_n) img_file(s->fx, s->fx_kind, s->theme, s->fx_i); else { s->fx_n = 0; show(s->fx, 0); }
     }
-    if (s->spinning && s->now - s->spin_t >= SPIN_MS) {
-        s->spin_t = s->now; s->spin_i = (u8)((s->spin_i + 1) % SPIN_FRAMES);
-        img_file(s->helm, 'h', s->theme, s->spin_i);
-        if (!s->spin_i) s->spinning = 0;                                        /* one turn, back to the selected layout's resting view */
-    }
+
 }
 
 /* ---- notifications ---- */
@@ -259,7 +266,7 @@ static void scan_notices(Face *s, int announce) {
         tx_wrap(&s->q, s->tmp, 1);
         i32 rt[12]; fill8(rt, 0, sizeof rt); rtc_get_time(rt);
         put2(put(put2(s->vox_hm, (u32)rt[3]), ":"), (u32)rt[2]);
-        fx_start(s, 'n', FX_NOTE, FX_NOTE_MS); spin_start(s);
+        fx_start(s, 'n', FX_NOTE, FX_NOTE_MS);
     }
 }
 
@@ -287,7 +294,7 @@ static void apply_theme(Face *s) {
     set_text_color(s->logtitle, FACE_INK[t]); set_bg_color(s->rule, FACE_INK[t]); set_text_color(s->ampm, FACE_INK[t]);
     set_text_color(s->big, WHITE_INK); set_text_color(s->sub, MUTED);
     for (int i=0; i<2; i++) set_text_color(s->key_lab[i], FACE_INK[t]);
-    img_file(s->helm, 'h', t, s->spinning ? s->spin_i : 0);
+    img_file(s->helm, 'h', t, s->spin_i);
 }
 static void style_tabs(Face *s) {
     u32 t = s->theme;
@@ -340,9 +347,14 @@ static void render(Face *s) {
         TXT(s->ampm, s->c_ampm, s->clock12 ? (h < 12u ? "AM" : "PM") : "");
     } else { TXT(s->clock, s->c_clock, "--:--:--"); TXT(s->ampm, s->c_ampm, ""); }
 
-    u32 bat = battery_percent();
-    lv_obj_set_size(s->bat_fill, (i32)(16u * bat / 100u), 6);
-    p = putn(b, bat, 1); put(p, "%"); TXT(s->pct, s->c_pct, b);
+    if (s->now - s->status_t >= STATUS_MS) {
+        s->status_t = s->now;
+        u32 bat = battery_percent();
+        lv_obj_set_size(s->bat_fill, (i32)(16u * bat / 100u), 6);
+        p = putn(b, bat, 1); put(p, "%"); TXT(s->pct, s->c_pct, b);
+        putn(put(b, "STEPS "), steps_today(), 1);
+        TXT(s->steps, s->c_steps, b);
+    }
 
     if (s->mode == 0) {
         if (s->clock12 && s->vox_hm[0]) {
@@ -401,10 +413,6 @@ static void on_clock(lv_event_t *e) {                                           
     if (lv_event_get_code(e) != EV_CLICKED) return;
     s->clock12 ^= 1; s->now = lv_tick_get(); buzz(s, 1); settings_save(s); place_clock(s); render(s);
 }
-static void on_helm(lv_event_t *e) {
-    Face *s = (Face *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) == EV_CLICKED && !s->spinning) { s->now = lv_tick_get(); spin_start(s); }
-}
 static void on_log(lv_event_t *e) {                                             /* hold the log: clear it */
     Face *s = (Face *)lv_event_get_user_data(e);
     if (lv_event_get_code(e) != EV_LONG_PRESSED) return;
@@ -452,8 +460,7 @@ static Face *face_create(lv_obj_t *root) {
     s->head = mk_text(root, 14, 15, 170, F_TAB, WHITE_INK, ALIGN_LEFT, "");
     s->plate = lv_img_create(root); lv_obj_set_pos(s->plate, 0, 0);
     lv_obj_clear_flag(s->plate, FL_CLICKABLE);
-    s->helm = lv_img_create(root); lv_obj_add_flag(s->helm, FL_CLICKABLE);
-    lv_obj_add_event_cb(s->helm, on_helm, 0, s);
+    s->helm = lv_img_create(root); lv_obj_clear_flag(s->helm, FL_CLICKABLE);
     s->date = mk_text(root, 0, 0, 162, F_SMALL2, MUTED, ALIGN_LEFT, "");
     s->clock = mk_text(root, 0, 0, 8*PF_CLOCK.w*2+1, F_CLOCK2, WHITE_INK, ALIGN_LEFT, "");
     s->ampm = mk_text(root, 0, 0, 20, F_LABEL, WHITE_INK, ALIGN_LEFT, "");
@@ -462,6 +469,7 @@ static Face *face_create(lv_obj_t *root) {
     s->battery = frame_box(root, 0, 0, 20, 10, WHITE_INK, 1);
     s->bat_fill = mk_box(s->battery, 1, 1, 1, 6, 0, WHITE_INK);
     s->pct = mk_text(root, 0, 0, 49, F_PCT, WHITE_INK, ALIGN_LEFT, "");
+    s->steps = mk_text(root, 15, 266, 226, F_LABEL, WHITE_INK, ALIGN_RIGHT, "");
     s->rule = mk_box(root, 14, 283, 228, 1, 0, WHITE_INK);
     s->logtitle = mk_text(root, 15, 287, 80, F_LABEL, WHITE_INK, ALIGN_LEFT, "VOX");
     s->voxhdr = mk_text(root, 143, 287, 98, F_LABEL, MUTED, ALIGN_RIGHT, "");
@@ -487,7 +495,9 @@ static Face *face_create(lv_obj_t *root) {
     tx_wrap(&s->q, "VOX LINK UP", 0);
     scan_notices(s, 0); s->last_scan = s->now;
     if (s->now < FX_BOOT_UNTIL) fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
-    spin_start(s);
+    s->spin_t = s->now;
+    s->status_t = s->now - STATUS_MS;
+    s->spin_timer = lv_timer_create(spin_tick, SPIN_MS, s);
     wm_set_screen_off_disabled(s->keep_on);
     s->timer = lv_timer_create(tick, TICK_MS, s);
     render(s);
@@ -496,20 +506,21 @@ static Face *face_create(lv_obj_t *root) {
 /* the face is shown (on) or hidden / the screen goes off (off): the timer runs only while it is seen */
 static void face_run(Face *s, int on) {
     if (!s || !s->timer) return;
-    if (on) { s->now = lv_tick_get(); lv_timer_resume(s->timer); wm_set_screen_off_disabled(s->keep_on); }
-    else { lv_timer_pause(s->timer); if (s->dirty) settings_save(s); wm_set_screen_off_disabled(0); }
+    if (on) { s->now = lv_tick_get(); s->spin_t = s->now; lv_timer_resume(s->timer); if (s->spin_timer) lv_timer_resume(s->spin_timer); wm_set_screen_off_disabled(s->keep_on); }
+    else { lv_timer_pause(s->timer); if (s->spin_timer) lv_timer_pause(s->spin_timer); if (s->dirty) settings_save(s); wm_set_screen_off_disabled(0); }
 }
-/* the face comes back to the screen: the RITES menu may have changed the settings; the helmet turns once */
+/* the face comes back to the screen: the RITES menu may have changed the settings; refresh the status values */
 static void face_enter(Face *s) {
     if (!s) return;
     u8 th = s->theme; settings_load(s);
     s->now = lv_tick_get();
     if (th != s->theme) { apply_theme(s); style_tabs(s); }
-    place_clock(s); spin_start(s); render(s);
+    place_clock(s); s->status_t = s->now - STATUS_MS; render(s);
 }
 static void face_destroy(Face *s) {
     if (!s) return;
     wm_set_screen_off_disabled(0);
+    if (s->spin_timer) lv_timer_del(s->spin_timer);
     if (s->timer) lv_timer_del(s->timer);
     if (s->dirty) settings_save(s);
     if (s->rec) app_free(s->rec);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render the six approved helmet portraits into rotating RGB565 watch sprites (the v0.7.0 design: every colour of the atlas kept).
+"""Render the six approved helmet portraits into rotating RGB565 watch sprites.
 
 Usage: python3 -I scripts/gen_fit3_helmet.py <output-directory>
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-W_, H_ = 64, 74
+W_, H_ = 119, 101
 FRAMES = 16
 HELMETS = ["ASSAULT", "VANGUARD", "HEAVY", "GREY KNIGHT", "STEEL CHAOS", "SKULL"]
 DEVICE_DIR = "/nand/system/image/"
@@ -39,7 +39,7 @@ def indexed(img):
     return struct.pack("<I", 10 | img.width << 10 | img.height << 21) + bgra + q.tobytes()
 
 
-ATLAS = Path(__file__).resolve().parents[1] / "fit3/concepts/helmet-spin-atlas.png"
+ATLAS = Path(__file__).resolve().parents[1] / "fit3/concepts/six-imagegen/firmware-atlas.png"
 
 
 @lru_cache(maxsize=1)
@@ -48,7 +48,7 @@ def artwork():
         expected = (W_ * FRAMES, H_ * len(HELMETS))
         if image.size != expected:
             raise ValueError(f"Helmet atlas size {image.size}, expected {expected}")
-        return image.convert("RGB")
+        return image.convert("RGBA")
 
 
 def sprite(theme, i):
@@ -56,10 +56,10 @@ def sprite(theme, i):
     return artwork().crop((x, y, x + W_, y + H_))
 
 
-PLATES = ATLAS.parent / "watchfaces/header-plates.png"
-# x, y, bounding width/height and the resting view from the approved layouts.
-PORTRAITS = ((49,54,159,126,1), (90,57,150,133,2), (52,142,152,126,0),
-             (69,56,118,120,1), (62,147,130,125,2), (58,54,140,135,0))
+PLATES = ATLAS.parent.parent / "watchfaces/header-plates.png"
+# Screen position and panel size, also used by the emulator review.
+PORTRAITS = ((69,70,119,94), (109,74,112,99), (71,158,114,94),
+             (84,71,88,90), (78,163,98,93), (76,71,104,101))
 
 
 def generate(cache=None):
@@ -73,24 +73,18 @@ def generate(cache=None):
     frames = {}
     with Image.open(PLATES) as image:
         plates = image.convert("RGB")
-    for theme, (x, y, w, h, rest) in enumerate(PORTRAITS):
+    for theme, (x, y, w, h) in enumerate(PORTRAITS):
         header = plates.crop((0, theme*283, 256, (theme+1)*283))
         frames[f"dw_p{theme}00.bin"] = indexed(header)
-        rest_box = sprite(theme, rest).convert("L").point(lambda v: 255 if v > 9 else 0).getbbox()
-        scale = min(w/(rest_box[2]-rest_box[0]), h/(rest_box[3]-rest_box[1]))
-        # Keep the pivot and scale fixed through all 16 angles.
-        size = (round(W_*scale), round(H_*scale))
-        pos = (round((w-(rest_box[0]+rest_box[2])*scale)/2),
-               round((h-(rest_box[1]+rest_box[3])*scale)/2))
         for i in range(FRAMES):
             filename = name(theme, i)
             path = directory / filename if directory else None
             if path and path.exists() and path.stat().st_size == 4+2*w*h:
                 frames[filename] = path.read_bytes()
             else:
-                portrait = sprite(theme, (i+rest) % FRAMES).resize(size, Image.Resampling.NEAREST)
                 panel = header.crop((x, y, x+w, y+h))
-                panel.paste(portrait, pos, portrait.convert("L").point(lambda v: 255 if v > 9 else 0))
+                portrait = sprite(theme, i)
+                panel.paste(portrait, (0, 0), portrait.getchannel("A"))
                 data = encode(panel)
                 frames[filename] = data
                 if path:

@@ -142,7 +142,7 @@ __attribute__((section(".text.hook.home_event"))) u32 home_event(u32 cls, u32 ki
     case 0: wm_set_current(WF_ID); if (h) { h->busy = 0; home_run(h, 1); face_enter(h->vox); } return 0;     /* entered */
     case 1: if (h) { home_run(h, 0); home_healthy(h); } else wm_set_screen_off_disabled(0); return 0;        /* left */
     case 2: if (h) home_run(h, 0); return 0;                                              /* LCD off */
-    case 3: if (h) { home_run(h, 1); face_enter(h->vox); } return 0;                       /* LCD on: the helmet turns once */
+    case 3: if (h) { home_run(h, 1); face_enter(h->vox); } return 0;                       /* LCD on: resume the watch face */
     case 8: return 0x2c4;                                                                  /* side-key policy of the stock windows */
     }
     return 0;                                                                              /* 6, 7, 9: no swipe-back of the manager's own */

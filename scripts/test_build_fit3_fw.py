@@ -322,6 +322,18 @@ except ImportError:
 
 @unittest.skipUnless(HAVE_NP, "numpy or Pillow not installed")
 class Fx(unittest.TestCase):
+    def test_helmets_rotate_on_a_fixed_axis(self):
+        import gen_fit3_helmet as g
+        for theme, (_, _, width, height) in enumerate(g.PORTRAITS):
+            frames = [g.sprite(theme, i) for i in range(g.FRAMES)]
+            self.assertEqual(len({frame.tobytes() for frame in frames}), 16)
+            for frame in frames:
+                left, top, right, bottom = frame.getchannel("A").getbbox()
+                self.assertLessEqual(abs(left + right - width), 2)
+                self.assertLessEqual(abs(top + bottom - height), 2)
+                self.assertLessEqual(right, width)
+                self.assertLessEqual(bottom, height)
+
     def test_frames(self):
         import gen_fit3_fx as g, zlib
         a = g.generate()

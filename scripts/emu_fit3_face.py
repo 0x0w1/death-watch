@@ -3,7 +3,7 @@
 """emu_fit3_face.py: runs the firmware-mode watch face (fit3/fw/face.c) of a package built from your stock R390XXU0AZA3 in the fit3-toolkit emulator (the firmware's
 own LVGL) and checks what it draws:
   - the boot animation: its frames are read from /nand/system/image in order and the screen shows one pixel for pixel
-  - the helmet turns once (16 frames in order, back to the front)
+  - the helmet keeps turning (16 frames per 2 seconds) and daily steps and battery update
   - the dossier: helmet title, the date in the Korean form (system language 28), the time, the battery
   - a Hangul notification: the incoming-transmission animation, the log rows wrapped between words, every Hangul character of both lines found on screen pixel for
     pixel (Fusion Pixel 12px Monospaced KR at native size, fit3/fw/fonts.h) in the colour of its line
@@ -98,7 +98,8 @@ def main(argv):
     opened = []; fs_open = s._fs_open
     def log_open(em): opened.append(e.cstr(em.arg(1)).rsplit("/", 1)[-1]); return fs_open(em)
     e.hook(0x2c28c544, log_open)
-    state = {"notice": False}
+    state = {"notice": False, "steps": 4321, "battery": 86.6}
+    e.hook(0x2c0c8d78, lambda em: state["steps"])
     def fetch_notice(em):                                                       # (buf, 1, group, index, &count): one notice in group 0 once it is "received"
         buf, group, cnt = em.arg(0), em.arg(2), em.arg(4)
         n = 1 if state["notice"] and group == 0 else 0
@@ -112,7 +113,7 @@ def main(argv):
     def battery_record(em):                                                     # store_read(0x30, buf, 36): +0x14 is the percent as a float
         state["bat_reads"] = state.get("bat_reads", 0) + 1
         assert em.arg(0) == 0x30 and em.arg(2) == 36, "battery record read as key %#x, %d bytes" % (em.arg(0), em.arg(2))
-        rec = bytearray(36); rec[0x14:0x18] = struct.pack("<f", 86.6); e.write(em.arg(1), bytes(rec)); return 0
+        rec = bytearray(36); rec[0x14:0x18] = struct.pack("<f", state["battery"]); e.write(em.arg(1), bytes(rec)); return 0
     e.hook(0x2c0eaeec, battery_record)
     state["hour"] = 21
     def rtc(em): e.write(em.arg(0), b"".join(v.to_bytes(4, "little") for v in (0, 30, 15, state["hour"], 10, 12, 2026, 4, 0, 0, 0, 0))); return 0
@@ -142,11 +143,22 @@ def main(argv):
     run(30)
     seq = list(dict.fromkeys(n for n in opened if n.startswith("dw_b0")))
     check(seq == [gen_fit3_fx.name("b", 0, i) for i in range(gen_fit3_fx.FX_BOOT)], "boot animation: %d frames read in order (%s .. %s)" % (len(seq), seq[0] if seq else "-", seq[-1] if seq else "-"))
-    hs = [n for n in opened if n.startswith("dw_h0")]; hu = list(dict.fromkeys(hs))
-    check(hu == [hname(0, i) for i in range(HELM_FRAMES)] and hs[-1] == hname(0, 0), "helmet: %d frames, one turn back to the front (last %s)" % (len(hu), hs[-1] if hs else "-"))
+    # Advance two full turns at exactly the firmware's nominal frame interval.
+    angles = []
+    for _ in range(33):
+        s.tick += 125
+        e.call(TIMER_HANDLER, max_insns=4_000_000_000)
+        angles.append(int(next(n for n in reversed(opened) if n.startswith("dw_h0"))[5:7]))
+    check(angles == [(angles[0]+i) % HELM_FRAMES for i in range(33)],
+          "two continuous 16-frame turns in 4000 ms")
     L = set(labels().values())
-    for t in ("ASSAULT", "2026. 12. 10", "21:15:30", "87%", "--:--"): check(t in L, "label %r" % t)
+    for t in ("ASSAULT", "2026. 12. 10", "21:15:30", "87%", "STEPS 4321", "--:--"): check(t in L, "label %r" % t)
     redraw(); s.png(os.path.join(out, "face.png"), 2)
+
+    state.update(battery=100, steps=0); run(18)
+    check(by_text("100%") and by_text("STEPS 0"), "battery update and daily step reset")
+    state.update(battery=36, steps=12345); run(18)
+    check(by_text("36%") and by_text("STEPS 12345"), "live step and battery updates")
 
     state["notice"] = True; n0 = len(opened)
     for _ in range(90):                                                          # past the 5 s scan
@@ -199,12 +211,12 @@ def main(argv):
         run(34); redraw()
         check(by_text(helmets[index]) and by_text("09:15:30") and by_text("PM") and
               by_text("Dec. 10. 2026"), "return from RITES: " + helmets[index])
-        frame = open(os.path.join(files, hname(index,0)), "rb").read()
+        frame = open(os.path.join(files, next(n for n in reversed(opened) if n.startswith("dw_h%d" % index))), "rb").read()
         header, = struct.unpack_from("<I", frame)
         width, height = (header >> 10) & 2047, header >> 21
-        x, y = ((49,54),(90,57),(52,142),(69,56),(62,147),(58,54))[index]
+        x, y = ((69,70),(109,74),(71,158),(84,71),(78,163),(76,71))[index]
         region = b"".join(s.fb[2*((y+j)*256+x):2*((y+j)*256+x+width)] for j in range(height))
-        check(region == rgb565(frame), "resting helmet at design coordinates: " + helmets[index])
+        check(region == rgb565(frame), "rotating helmet at design coordinates: " + helmets[index])
         s.png(os.path.join(out, "layout-%d.png" % index), 1)
     click(menu_key("CLOCK: 12H"))
     e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000); run(2)
