@@ -307,7 +307,16 @@ __attribute__((section(".text.hook.menu_event"))) u32 menu_event(u32 cls, u32 ki
     if (is_stock(BOOT_MENU_STOCK)) return TRAMP(TR_MENU(TR_EVENT))(cls, kind, data, d);
     cls &= 0xff; kind &= 0xff;
     if (cls != 0) return 0;
-    if (kind == 0) { wm_set_current(MENU_ID); Menu *m = menu_get(); if (m) m->busy = 0; return 0; }
+    if (kind == 0) {
+        wm_set_current(MENU_ID);
+        Menu *m = menu_get();
+        if (m) {
+            m->busy = 0;
+            face_cfg_load(&m->face);
+            menu_labels(m); menu_colors(m);
+        }
+        return 0;
+    }
     if (kind == 8) return 0x2c4;
     return 0;
 }

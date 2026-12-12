@@ -104,7 +104,13 @@ def main(argv):
         return 1
     e.hook(0x2c1423f8, motor)
     state = {"notice": False, "steps": 4321, "battery": 86.6}
-    e.hook(0x2c0c8d78, lambda em: state["steps"])
+    # Run both stock getters. Stub only the RTOS lock and seed daily activity RAM.
+    daily_steps_addr = 0x3ce65fd0 + 0x274
+    e.hook(0x2c0c9904, lambda em: 0)
+    e.hook(0x2c0c9920, lambda em: 0)
+    e.uc.mem_map(daily_steps_addr & ~0xfff, 0x1000)
+    e.w32(daily_steps_addr, state["steps"])
+    e.w32(0x20107df8, 50000)
     group_id = 0x1037
     inbox = {group_id: [(776, "APP", "READY")]}
     def notice_group(em):
@@ -174,9 +180,11 @@ def main(argv):
     for t in ("ASSAULT", "2026. 12. 10", "21:15:30", "87%", "STEPS 4321", "APP: READY"): check(t in L, "label %r" % t)
     redraw(); s.png(os.path.join(out, "face.png"), 2)
 
-    state.update(battery=100, steps=0); run(18)
+    e.w32(daily_steps_addr, 9090); run(18)
+    check(e.call(0x2c0c8d78) == 59090 and by_text("STEPS 9090"), "synced history is excluded from daily steps")
+    state.update(battery=100, steps=0); e.w32(daily_steps_addr, 0); run(18)
     check(by_text("100%") and by_text("STEPS 0"), "battery update and daily step reset")
-    state.update(battery=36, steps=12345); run(18)
+    state.update(battery=36, steps=12345); e.w32(daily_steps_addr, 12345); run(18)
     check(by_text("36%") and by_text("STEPS 12345"), "live step and battery updates")
 
     check(not pulses, "startup text and existing inbox are silent")
@@ -300,6 +308,30 @@ def main(argv):
     for args in ((5, 0x91, 123, 0, 16, 16, 1), (5, 0x19, 456, 0, 16, 16, 1)):
         e.call(target, *args)
         check(requests[-1:] == [args], "other alert is forwarded with all seven arguments")
+    helmet = next(o for o in walk(scr) if e.u32(o) == A["img_class"]
+                  and "/dw_h" in e.cstr(e.call(0x2c29109c, o)))
+    def touch(code): e.call(A["event_send"], helmet, code, 0)
+    def advance(ms):
+        s.tick += ms
+        e.call(TIMER_HANDLER, max_insns=4_000_000_000)
+    check(e.u32(helmet + 0x24) & 2, "rotating helmet accepts touch")
+    touch(1); advance(4999)
+    check(by_text("SKULL"), "helmet stays at 4999 ms")
+    touch(8); advance(100)
+    check(by_text("SKULL"), "early release cancels hold")
+    touch(1); advance(2000); touch(3); advance(3200)
+    check(by_text("SKULL"), "sliding off cancels hold")
+    touch(1); advance(3000); lcd(2); advance(3000); lcd(3); advance(60)
+    check(by_text("SKULL"), "screen off cancels hold")
+    touch(1); advance(5000)
+    check(by_text("ASSAULT"), "five-second hold wraps SKULL to ASSAULT before release")
+    advance(6000); touch(8)
+    check(by_text("ASSAULT"), "continuous hold advances only once")
+    touch(1); advance(5000); touch(8); lcd(3)
+    check(by_text("VANGUARD"), "new press advances again and selection survives settings reload")
+    new_menu = e.call(0x2c210898, 0, 0, 0, 0, max_insns=400_000_000)
+    check(any(e.u32(o) == A["label_class"] and e.cstr(e.call(A["label_get_text"], o)) == "HELMET: VANGUARD"
+              for o in walk(new_menu)), "RITES loads the helmet chosen by touch")
     boot_word = 0x200fb4e4 + 0x10 * 0x30 + 0x14
     e.w32(boot_word, 0xd3a70001)
     e.call(target, *popup)

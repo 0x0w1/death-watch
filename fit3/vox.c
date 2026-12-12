@@ -20,10 +20,10 @@
 #define rtc_get_time(out)                      F(0x2c0cb8f4, void, (i32 *))(out)
 #define battery_percent_get()                  F(0x2c0eacd8, u32, (void))()
 /* steps and heart rate (found in R390XXU0AZA3, see fit3/fw/README.md):
- *   0x2c0c8d78 today's steps = the synced daily base (0x20107df8) + the live pedometer count (read under _g_app_step_sum_mutex)
+ *   0x2c0ca478 reads the local daily-activity step summary under the stock mutex
  *   0x2c0cf3d0(buf12) the last heart-rate measurement, value at +6 (the stock health page reads it; 0x2c0cf38c, the value being measured now, is left out to keep the
  *   .f3x under 4 KB: the last value follows each measurement) */
-#define steps_today()                          F(0x2c0c8d78, u32, (void))()
+#define steps_today()                          F(0x2c0ca478, u32, (void))()
 #define hr_last(buf)                           F(0x2c0cf3d0, u32, (void *))(buf)
 
 static __attribute__((noinline)) void w_bg(lv_obj_t *o, u16 c) { set_bg_color(o, c); }
