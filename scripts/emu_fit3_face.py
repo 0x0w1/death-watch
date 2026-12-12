@@ -100,15 +100,29 @@ def main(argv):
     e.hook(0x2c28c544, log_open)
     state = {"notice": False, "steps": 4321, "battery": 86.6}
     e.hook(0x2c0c8d78, lambda em: state["steps"])
-    def fetch_notice(em):                                                       # (buf, 1, group, index, &count): one notice in group 0 once it is "received"
-        buf, group, cnt = em.arg(0), em.arg(2), em.arg(4)
-        n = 1 if state["notice"] and group == 0 else 0
-        if cnt: e.write(cnt, bytes([n]))
-        if n:
-            rec = bytearray(0x600); rec[0x124:0x128] = (777).to_bytes(4, "little")
-            t = TITLE.encode(); rec[0x1b8:0x1b8 + len(t)] = t; x = TEXT.encode(); rec[0x25a:0x25a + len(x)] = x
-            e.write(buf, rec)
-        return 0
+    group_id = 0x1037
+    inbox = {group_id: [(776, "APP", "READY")]}
+    def notice_group(em):
+        buf, slot, count = em.arg(0), em.arg(1), em.arg(2)
+        e.write(count, bytes([len(inbox)]))
+        if slot >= len(inbox): return 0
+        e.w32(buf + 0x118, list(inbox)[slot])
+        return 1
+    e.hook(0x2c0eb6f4, notice_group)
+    def fetch_notice(em):
+        buf, group, index, count = em.arg(0), em.arg(2), em.arg(3), em.arg(4)
+        records = inbox.get(group, [])
+        e.write(count, bytes([len(records)]))
+        if index >= len(records): return 0
+        seq, title, body = records[index]
+        rec = bytearray(0x568)
+        struct.pack_into("<I", rec, 0x118, group)
+        struct.pack_into("<I", rec, 0x124, seq)
+        for offset, value in ((0x1b8, title), (0x25a, body)):
+            data = value.encode()
+            rec[offset:offset + len(data)] = data
+        e.write(buf, rec)
+        return 1
     e.hook(0x2c0ed1f8, fetch_notice)
     def battery_record(em):                                                     # store_read(0x30, buf, 36): +0x14 is the percent as a float
         state["bat_reads"] = state.get("bat_reads", 0) + 1
@@ -152,7 +166,7 @@ def main(argv):
     check(angles == [(angles[0]+i) % HELM_FRAMES for i in range(33)],
           "two continuous 16-frame turns in 4000 ms")
     L = set(labels().values())
-    for t in ("ASSAULT", "2026. 12. 10", "21:15:30", "87%", "STEPS 4321", "--:--"): check(t in L, "label %r" % t)
+    for t in ("ASSAULT", "2026. 12. 10", "21:15:30", "87%", "STEPS 4321", "APP: READY"): check(t in L, "label %r" % t)
     redraw(); s.png(os.path.join(out, "face.png"), 2)
 
     state.update(battery=100, steps=0); run(18)
@@ -160,7 +174,7 @@ def main(argv):
     state.update(battery=36, steps=12345); run(18)
     check(by_text("36%") and by_text("STEPS 12345"), "live step and battery updates")
 
-    state["notice"] = True; n0 = len(opened)
+    inbox[group_id].append((777, TITLE, TEXT)); n0 = len(opened)
     for _ in range(90):                                                          # past the 5 s scan
         run()
         if any(n.startswith("dw_n0") for n in opened[n0:]): break
@@ -222,6 +236,19 @@ def main(argv):
     e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000); run(2)
     check(by_text("21:15:30") and not by_text("PM") and by_text("SKULL"), "RITES clock toggle retains helmet")
     check("dw_hg.bin" in opened, "the Hangul tables were read from /nand/system/image/dw_hg.bin")
+    def lcd(kind):
+        e.call(0x2c1dc4b4, 0, kind, 0, 0, max_insns=400_000_000)
+    lcd(2)
+    inbox[group_id].extend([(777, "A", "ONE"), (777, "A", "TWO")])
+    inbox[0x2011] = [(777, "B", "THREE")]
+    before = len(opened)
+    lcd(3); run(40)
+    check(all(by_text(t) for t in ("A: ONE", "A: TWO", "B: THREE")),
+          "wake drains grouped messages with shared sequence IDs from two real group IDs")
+    check(any(n.startswith("dw_n") for n in opened[before:]), "wake announces pending notifications")
+    before = len(opened)
+    lcd(3); run(22)
+    check(not any(n.startswith("dw_n") for n in opened[before:]), "unchanged inbox is not replayed on wake")
     print("%d of %d checks passed" % (sum(res), len(res)))
     return 0 if all(res) else 1
 

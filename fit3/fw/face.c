@@ -10,7 +10,8 @@
 #include "text.h"
 
 /* ---- firmware functions not in ui.h (R390XXU0AZA3 only; fit3/README.md) ---- */
-#define fetch_notice(buf, group, index, count) F(0x2c0ed1f8, void, (void *, u32, u32, u32, void *))(buf, 1, group, index, count)
+#define notice_group(buf, slot, count) F(0x2c0eb6f4, u32, (void *, u32, u8 *))(buf, slot, count)
+#define fetch_notice(buf, group, index, count) F(0x2c0ed1f8, u32, (void *, u32, u32, u32, void *))(buf, 1, group, index, count)
 #define set_border_color(o, c)                 F(0x2c27d584, void, (lv_obj_t *, u16, u32))(o, c, 0)
 #define wm_touch_keepalive()                   F(0x2c224f2c, void, (void))()
 #define wm_set_screen_off_disabled(v)          F(0x2c224d60, void, (u32))(v)
@@ -34,8 +35,7 @@
 #define NOTICE_SEQ 0x124
 #define NOTICE_TITLE 0x1b8
 #define NOTICE_TEXT 0x25a
-#define NOTICE_GROUPS 32
-#define SEEN 16
+#define NOTICE_GROUP_ID 0x118
 #define TICK_MS 50
 #define BUZZ_GAP_MS 160
 #define SCAN_MS 5000
@@ -178,6 +178,12 @@ static const void *pf_init(PixFont *p, const PFont *pf, u32 scale, int hangul, i
 }
 
 /* ================= state ================= */
+/* Remember the visible queue-sized tail of each actual notification group. */
+typedef struct NoticeGroup {
+    struct NoticeGroup *next;
+    u32 id, keys[TX_QUEUE];
+    u8 n, active;
+} NoticeGroup;
 typedef struct { u32 magic; u8 theme, clock12, keep_on, pad; u32 tally; } SaveFile;
 typedef struct {
     u32 magic;
@@ -185,7 +191,7 @@ typedef struct {
     u32 tally;
     Line hist[ROWS - 1]; u32 hist_n; LineQ q; Line cur; u32 cur_len; u8 typing, ch_run, ch_preset, dirty;
     u32 ch_ms, ch_ref, now, last_buzz, last_scan, dirty_t;
-    u32 seen[SEEN], seen_n; u8 *rec;
+    NoticeGroup *groups; u8 *rec;
     char tmp[128], vox_hm[6];
     lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS], *logpad;
     lv_obj_t *tab[3], *tab_lab[3], *big, *sub, *key[2], *key_lab[2], *fx;
@@ -247,27 +253,72 @@ static void anim_step(Face *s) {
 }
 
 /* ---- notifications ---- */
+static u32 text_hash(u32 h, const u8 *text, u32 size) {
+    for (u32 i = 0; i < size && text[i]; i++) h = (h ^ text[i]) * 16777619u;
+    return h;
+}
+
+static void queue_notice(Face *s) {
+    char *b = tx_convert(s->tmp, s->rec + NOTICE_TITLE, 0xa2, 40, 15 * TX_CW_ASCII);
+    for (char *q = s->tmp; q < b; q++) if (*q == '\n') *q = ' ';
+    *b++ = ':'; *b++ = ' ';
+    tx_convert(b, s->rec + NOTICE_TEXT, 0x222, (u32)(s->tmp + sizeof s->tmp - b), TX_QUEUE * TX_LINE_W);
+    tx_wrap(&s->q, s->tmp, 1);
+}
+
+/* Group enumeration takes a slot; fetching a message requires its 32-bit group ID. */
+static int read_group(Face *s, NoticeGroup *group) {
+    u8 count = 0;
+    if (!fetch_notice(s->rec, group->id, 0, &count) || !count) return 0;
+    u32 keys[TX_QUEUE], used = 0, n = 0;
+    int added = 0;
+    for (u32 i = count > TX_QUEUE ? count - TX_QUEUE : 0; i < count; i++) {
+        u8 current = 0;
+        if (i && (!fetch_notice(s->rec, group->id, i, &current) || i >= current)) break;
+        if (!s->rec[NOTICE_TITLE] && !s->rec[NOTICE_TEXT]) continue;
+        u32 hash = text_hash(*(u32 *)(s->rec + NOTICE_SEQ), s->rec + NOTICE_TITLE, 0xa2);
+        hash = text_hash(~hash, s->rec + NOTICE_TEXT, 0x222);
+        keys[n++] = hash;
+        u32 j = 0;
+        while (j < group->n && ((used & (1u << j)) || group->keys[j] != hash)) j++;
+        if (j < group->n) used |= 1u << j;
+        else { queue_notice(s); added = 1; }
+    }
+    mcopy(group->keys, keys, n * sizeof(keys[0]));
+    group->n = (u8)n;
+    return added;
+}
+
 static void scan_notices(Face *s, int announce) {
     if (!s->rec) return;
-    for (u32 g = 0; g < NOTICE_GROUPS; g++) {
-        u32 count = 0;
-        fetch_notice(s->rec, g, 0, &count); count &= 0xff;
-        if (!count) continue;
-        if (count > 1) { u32 c2 = 0; fetch_notice(s->rec, g, count - 1, &c2); }
-        u32 seq = *(u32 *)(s->rec + NOTICE_SEQ);
-        u32 i = 0; while (i < SEEN && i < s->seen_n && s->seen[i] != seq) i++;
-        if (i < SEEN && i < s->seen_n) continue;
-        s->seen[s->seen_n++ % SEEN] = seq; if (s->seen_n >= 2 * SEEN) s->seen_n -= SEEN;
-        if (!announce) continue;
-        char *b = tx_convert(s->tmp, s->rec + NOTICE_TITLE, 0xa2, 40, 15 * TX_CW_ASCII);
-        for (char *q = s->tmp; q < b; q++) if (*q == '\n') *q = ' ';
-        *b++ = ':'; *b++ = ' ';
-        tx_convert(b, s->rec + NOTICE_TEXT, 0x222, (u32)(s->tmp + sizeof s->tmp - b), TX_QUEUE * TX_LINE_W);
-        tx_wrap(&s->q, s->tmp, 1);
+    int added = 0;
+    u8 groups = 0;
+    for (NoticeGroup *g = s->groups; g; g = g->next) g->active = 0;
+    for (u32 slot = 0; !slot || slot < groups; slot++) {
+        if (!notice_group(s->rec, slot, &groups)) break;
+        u32 id = *(u32 *)(s->rec + NOTICE_GROUP_ID);
+        NoticeGroup *g = s->groups;
+        while (g && g->id != id) g = g->next;
+        if (!g) {
+            g = (NoticeGroup *)app_malloc(sizeof *g);
+            if (!g) break;
+            g->id = id; g->n = 0; g->next = s->groups; s->groups = g;
+        }
+        g->active = 1;
+        added |= read_group(s, g);
+    }
+    NoticeGroup **link = &s->groups;
+    while (*link) {
+        NoticeGroup *g = *link;
+        if (g->active) link = &g->next;
+        else { *link = g->next; app_free(g); }
+    }
+    if (added) {
         i32 rt[12]; fill8(rt, 0, sizeof rt); rtc_get_time(rt);
         put2(put(put2(s->vox_hm, (u32)rt[3]), ":"), (u32)rt[2]);
-        fx_start(s, 'n', FX_NOTE, FX_NOTE_MS);
+        if (announce) fx_start(s, 'n', FX_NOTE, FX_NOTE_MS);
     }
+    s->last_scan = s->now;
 }
 
 /* ================= drawing ================= */
@@ -436,7 +487,7 @@ static void tick(lv_timer_t *tm) {
         if (c) { s->cur_len += tx_len(c); if (c != ' ' && s->now - s->last_buzz >= BUZZ_GAP_MS) buzz(s, 1); }
         else { mcopy(&s->hist[s->hist_n++ % (ROWS - 1)], &s->cur, sizeof(Line)); s->typing = 0; }
     }
-    if (s->now - s->last_scan >= SCAN_MS) { s->last_scan = s->now; scan_notices(s, 1); }
+    if (s->now - s->last_scan >= SCAN_MS) scan_notices(s, 1);
     anim_step(s);
     if (s->dirty && s->now - s->dirty_t > 3000) settings_save(s);
     render(s);
@@ -493,7 +544,7 @@ static Face *face_create(lv_obj_t *root) {
 
     apply_theme(s); place_clock(s); style_tabs(s);
     tx_wrap(&s->q, "VOX LINK UP", 0);
-    scan_notices(s, 0); s->last_scan = s->now;
+    scan_notices(s, 0);
     if (s->now < FX_BOOT_UNTIL) fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
     s->spin_t = s->now;
     s->status_t = s->now - STATUS_MS;
@@ -515,6 +566,7 @@ static void face_enter(Face *s) {
     u8 th = s->theme; settings_load(s);
     s->now = lv_tick_get();
     if (th != s->theme) { apply_theme(s); style_tabs(s); }
+    scan_notices(s, 1);
     place_clock(s); s->status_t = s->now - STATUS_MS; render(s);
 }
 static void face_destroy(Face *s) {
@@ -523,6 +575,7 @@ static void face_destroy(Face *s) {
     if (s->spin_timer) lv_timer_del(s->spin_timer);
     if (s->timer) lv_timer_del(s->timer);
     if (s->dirty) settings_save(s);
+    while (s->groups) { NoticeGroup *next = s->groups->next; app_free(s->groups); s->groups = next; }
     if (s->rec) app_free(s->rec);
     hg_close(&s->hg);
     app_free(s);
