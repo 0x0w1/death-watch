@@ -98,6 +98,11 @@ def main(argv):
     opened = []; fs_open = s._fs_open
     def log_open(em): opened.append(e.cstr(em.arg(1)).rsplit("/", 1)[-1]); return fs_open(em)
     e.hook(0x2c28c544, log_open)
+    pulses = []
+    def motor(em):
+        pulses.append((em.arg(0), em.arg(1)))
+        return 1
+    e.hook(0x2c1423f8, motor)
     state = {"notice": False, "steps": 4321, "battery": 86.6}
     e.hook(0x2c0c8d78, lambda em: state["steps"])
     group_id = 0x1037
@@ -174,6 +179,7 @@ def main(argv):
     state.update(battery=36, steps=12345); run(18)
     check(by_text("36%") and by_text("STEPS 12345"), "live step and battery updates")
 
+    check(not pulses, "startup text and existing inbox are silent")
     inbox[group_id].append((777, TITLE, TEXT)); n0 = len(opened)
     for _ in range(90):                                                          # past the 5 s scan
         run()
@@ -192,7 +198,9 @@ def main(argv):
             at = find(s.fb, mask(ord(ch)), color)
             check(at, "%s (U+%04X) drawn pixel for pixel in %#06x%s" % (ch, ord(ch), color, " at %d,%d" % at if at else ""))
 
+    check(not pulses, "multi-line Korean notification adds no motor pulses while typing")
     click(by_text("21:15:30")); run(2)
+    check(pulses == [(1, 1)], "clock tap retains one haptic pulse respecting user settings")
     L = set(labels().values())
     check("PM" in L and "09:15:30" in L, "clock tap changes 21:15:30 to 09:15:30 PM")
     e.write(SYS_LANG, bytes([7])); run(2)                                       # language_en_rUS
@@ -268,6 +276,7 @@ def main(argv):
     event = e.alloc(8)
     e.write(event, struct.pack("<II", 0x23, 123))
     click(tally_button)
+    prior_pulses = len(pulses)
     inbox[group_id].append((778, "민지", "도착했어"))
     e.call(0x2c21f0dc, event, max_insns=400_000_000)
     run(20)
@@ -287,6 +296,7 @@ def main(argv):
     e.call(target, *popup, max_insns=400_000_000)
     lcd(3); run(20)
     check(not requests and by_text("가족: 잘 자"), "wake message appears in VOX without opening the icon popup")
+    check(len(pulses) == prior_pulses, "live and wake delivery do not repeat the system haptic")
     for args in ((5, 0x91, 123, 0, 16, 16, 1), (5, 0x19, 456, 0, 16, 16, 1)):
         e.call(target, *args)
         check(requests[-1:] == [args], "other alert is forwarded with all seven arguments")

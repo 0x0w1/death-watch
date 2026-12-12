@@ -37,7 +37,6 @@
 #define NOTICE_TEXT 0x25a
 #define NOTICE_GROUP_ID 0x118
 #define TICK_MS 50
-#define BUZZ_GAP_MS 160
 #define SCAN_MS 5000
 #define ROWS 4
 #define SAVE_PATH "/user/dw_face.sav"
@@ -190,7 +189,7 @@ typedef struct {
     u8 theme, clock12, keep_on, mode;                                           /* mode 0 VOX, 1 CHRONO, 2 TALLY */
     u32 tally;
     Line hist[ROWS - 1]; u32 hist_n; LineQ q; Line cur; u32 cur_len; u8 typing, ch_run, ch_preset, dirty;
-    u32 ch_ms, ch_ref, now, last_buzz, last_scan, dirty_t;
+    u32 ch_ms, ch_ref, now, last_scan, dirty_t;
     NoticeGroup *groups; u8 *rec;
     char tmp[128], vox_hm[6];
     lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS], *logpad;
@@ -211,7 +210,6 @@ static void txt(lv_obj_t *lab, char *cache, u32 cap, const char *t) {          /
     cache[i] = 0; lv_label_set_text(lab, cache);
 }
 #define TXT(lab, cache, t) txt(lab, cache, sizeof cache, t)
-static void buzz(Face *s, u32 id) { motor_once(id, 1); s->last_buzz = s->now; }
 static void show(lv_obj_t *o, int on) { if (on) lv_obj_clear_flag(o, FL_HIDDEN); else lv_obj_add_flag(o, FL_HIDDEN); }
 static char *put2(char *p, u32 v) { return putn(p, v % 100u, 2); }
 
@@ -442,14 +440,14 @@ static void render(Face *s) {
 static void on_tab(lv_event_t *e) {
     Face *s = (Face *)lv_event_get_user_data(e); lv_obj_t *o = lv_event_get_target(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;
-    for (u8 i = 0; i < 3; i++) if (s->tab[i] == o && s->mode != i) { s->mode = i; s->now = lv_tick_get(); buzz(s, 1); style_tabs(s); render(s); }
+    for (u8 i = 0; i < 3; i++) if (s->tab[i] == o && s->mode != i) { s->mode = i; s->now = lv_tick_get(); motor_once(1, 1); style_tabs(s); render(s); }
 }
 static void on_key(lv_event_t *e) {
     Face *s = (Face *)lv_event_get_user_data(e); lv_obj_t *o = lv_event_get_target(e); u32 code = lv_event_get_code(e);
     if (code != EV_CLICKED && code != EV_LONG_PRESSED) return;
     int k = o == s->key[1]; s->now = lv_tick_get();
     if (code == EV_LONG_PRESSED && !k) return;
-    buzz(s, 1);
+    motor_once(1, 1);
     if (s->mode == 1) {
         if (!k) { if (s->ch_run) { s->ch_ms += s->now - s->ch_ref; s->ch_run = 0; } else { s->ch_ref = s->now; s->ch_run = 1; } }
         else { s->ch_run = 0; s->ch_ms = 0; if (code == EV_CLICKED) s->ch_preset = (u8)((s->ch_preset + 1) % 6); }
@@ -462,12 +460,12 @@ static void on_key(lv_event_t *e) {
 static void on_clock(lv_event_t *e) {                                           /* tap the time: 12 h <-> 24 h */
     Face *s = (Face *)lv_event_get_user_data(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;
-    s->clock12 ^= 1; s->now = lv_tick_get(); buzz(s, 1); settings_save(s); place_clock(s); render(s);
+    s->clock12 ^= 1; s->now = lv_tick_get(); motor_once(1, 1); settings_save(s); place_clock(s); render(s);
 }
 static void on_log(lv_event_t *e) {                                             /* hold the log: clear it */
     Face *s = (Face *)lv_event_get_user_data(e);
     if (lv_event_get_code(e) != EV_LONG_PRESSED) return;
-    s->now = lv_tick_get(); buzz(s, 4); s->hist_n = 0; s->q.head = s->q.tail; s->typing = 0; render(s);
+    s->now = lv_tick_get(); motor_once(4, 1); s->hist_n = 0; s->q.head = s->q.tail; s->typing = 0; render(s);
 }
 
 /* ================= clock tick ================= */
@@ -476,15 +474,14 @@ static void tick(lv_timer_t *tm) {
     s->now = lv_tick_get();
     if (s->keep_on) wm_touch_keepalive();
     if (s->ch_run && PRESET_MIN[s->ch_preset] && s->ch_ms + (s->now - s->ch_ref) >= (u32)PRESET_MIN[s->ch_preset] * 60000u) {
-        s->ch_run = 0; s->ch_ms = 0; buzz(s, 4); tx_wrap(&s->q, "[CHRONO] TIME UP!", 1); style_tabs(s);
+        s->ch_run = 0; s->ch_ms = 0; motor_once(4, 1); tx_wrap(&s->q, "[CHRONO] TIME UP!", 1); style_tabs(s);
     }
     if (!s->typing && s->q.head != s->q.tail) {
         mcopy(&s->cur, &s->q.q[s->q.head++ % TX_QUEUE], sizeof(Line));
         s->cur_len = 0; s->typing = 1;
-        if (s->cur.accent) buzz(s, 4);
     } else if (s->typing) {
         u8 c = (u8)s->cur.t[s->cur_len];
-        if (c) { s->cur_len += tx_len(c); if (c != ' ' && s->now - s->last_buzz >= BUZZ_GAP_MS) buzz(s, 1); }
+        if (c) s->cur_len += tx_len(c);
         else { mcopy(&s->hist[s->hist_n++ % (ROWS - 1)], &s->cur, sizeof(Line)); s->typing = 0; }
     }
     if (s->now - s->last_scan >= SCAN_MS) scan_notices(s, 1);
