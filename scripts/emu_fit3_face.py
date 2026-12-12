@@ -332,6 +332,60 @@ def main(argv):
     new_menu = e.call(0x2c210898, 0, 0, 0, 0, max_insns=400_000_000)
     check(any(e.u32(o) == A["label_class"] and e.cstr(e.call(A["label_get_text"], o)) == "HELMET: VANGUARD"
               for o in walk(new_menu)), "RITES loads the helmet chosen by touch")
+    navigation = []
+    e.hook(0x2c225ddc, lambda em: navigation.append((em.arg(1), em.arg(2))) or 0)
+    e.hook(0x2c224f04, lambda em: 0)
+    e.hook(0x2c279336, lambda em: state["direction"])
+    def swipe(direction):
+        state["direction"] = direction
+        e.call(A["event_send"], scr, 12, 0)
+    def tap_helmet():
+        touch(1); advance(60); touch(8)
+    inbox[group_id].extend((800 + i, "L", str(i)) for i in range(6))
+    lcd(3); run(70)
+    check(by_text("L: 5") and not by_text("L: 0"), "live view follows the newest output")
+    swipe(8)
+    check(by_text("L: 0") and not by_text("L: 5"), "swipe down shows earlier output")
+    inbox[group_id].append((806, "L", "6")); lcd(3); run(20)
+    check(by_text("L: 0"), "new output preserves the reading position")
+    swipe(4); swipe(4)
+    check(by_text("L: 6") and not navigation, "swipe up returns to live output without navigation")
+    tap_helmet(); advance(500); tap_helmet(); tap_helmet()
+    check(by_text("L: 6"), "two quick taps after a timeout keep the log")
+    tap_helmet(); swipe(8); lcd(3); run(20)
+    check(not by_text("L: 6") and not by_text("L: 0") and by_text("--:--") and by_text("VANGUARD"),
+          "third quick tap clears history without switching helmets or replaying the inbox")
+    inbox[group_id].append((807, "L", "NEW")); lcd(3); run(25)
+    check(by_text("L: NEW"), "new messages still arrive after clearing")
+    def key_policy(): return e.call(0x2c1dc4b4, 0, 8, 0, 0)
+    lcd(2)
+    e.call(0x2c1dc4b4, 1, 6, 0, 0)
+    check(key_policy() == 0x2c4 and by_text("L: NEW"), "sleeping home keeps stock key policy and log")
+    lcd(3)
+    check(key_policy() == (0x2c4 & ~0x40), "active home intercepts only the short press")
+    # Exercise the stock side-key dispatcher with its current-window record.
+    home_record = 0x200fb4e4 + 2 * 0x30
+    e.w32(0x200fd404 + 12, home_record)
+    e.w32(home_record + 36, 0x2c1dc4b5)
+    e.hook(0x2c26a35c, lambda em: 0)  # no active workout timer
+    key_message = e.alloc(8)
+    e.write(key_message, struct.pack("<HHI", 0x406, 0, 0))
+    click(tally_button)
+    before_reset = len(opened)
+    e.call(0x2c225f2c, key_message, max_insns=400_000_000)
+    run(30)
+    reset_frames = list(dict.fromkeys(n for n in opened[before_reset:] if n.startswith("dw_b")))
+    expected = [gen_fit3_fx.name("b", 0 if i < 2 else 1, i) for i in range(gen_fit3_fx.FX_BOOT)]
+    check(reset_frames == expected and by_text("--:--") and not by_text("L: NEW") and by_text("VANGUARD"),
+          "physical short press clears VOX and plays all eight reset frames for the selected helmet")
+    inbox[group_id].append((808, "L", "AFTER")); lcd(3); run(25)
+    check(by_text("L: AFTER"), "VOX displays new messages after side-key reset")
+    swipe(1); lcd(0); swipe(2)
+    check(navigation == [(7, 0), (0x48, 0)], "left opens the configured menu and right opens the quick panel")
+    lcd(0)
+    vox_button = next(o for o in walk(scr) if vox_tabs.intersection(children(e, o)))
+    e.call(A["event_send"], vox_button, 5, 0)
+    check(navigation[-1:] == [(7, 0x4457)], "holding the VOX tab still reaches RITES with a stock menu")
     boot_word = 0x200fb4e4 + 0x10 * 0x30 + 0x14
     e.w32(boot_word, 0xd3a70001)
     e.call(target, *popup)

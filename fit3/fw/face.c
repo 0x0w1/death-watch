@@ -39,6 +39,8 @@
 #define TICK_MS 50
 #define SCAN_MS 5000
 #define ROWS 4
+#define LOG_HISTORY 32
+#define TAP_GAP_MS 400u
 #define SAVE_PATH "/user/dw_face.sav"
 #define SAVE_MAGIC 0x33465744u                                                  /* "DWF3" */
 
@@ -192,14 +194,14 @@ typedef struct {
     u32 magic;
     u8 theme, clock12, keep_on, mode;                                           /* mode 0 VOX, 1 CHRONO, 2 TALLY */
     u32 tally;
-    Line hist[ROWS - 1]; u32 hist_n; LineQ q; Line cur; u32 cur_len; u8 typing, ch_run, ch_preset, dirty;
+    Line hist[LOG_HISTORY]; u8 hist_n, hist_next, scroll_back; LineQ q; Line cur; u32 cur_len; u8 typing, ch_run, ch_preset, dirty;
     u32 ch_ms, ch_ref, now, last_scan, dirty_t;
     NoticeGroup *groups; u8 *rec;
     char tmp[128], vox_hm[6];
-    lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS], *logpad;
+    lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS];
     lv_obj_t *tab[3], *tab_lab[3], *big, *sub, *key[2], *key_lab[2], *fx;
     lv_timer_t *timer, *spin_timer;
-    u8 helmet_held; u32 helmet_press_t;
+    u8 helmet_held, helmet_taps; u32 helmet_press_t, helmet_tap_t;
     u8 fx_kind, fx_i, fx_n, spin_i; u32 fx_t, fx_ms, spin_t, status_t;
     char c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_steps[20], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
     PixFont f_clock2, f_pct, f_small2, f_label, f_tab, f_log;
@@ -359,7 +361,7 @@ static void style_tabs(Face *s) {
         set_text_color(s->tab_lab[i], a ? PAPER : MUTED);
     }
     int vox = s->mode == 0;
-    show(s->logtitle, vox); show(s->voxhdr, vox); show(s->logpad, vox);
+    show(s->logtitle, vox); show(s->voxhdr, vox);
     for (int r = 0; r < ROWS; r++) show(s->row[r], vox);
     show(s->big, !vox); show(s->sub, !vox); show(s->key[0], !vox); show(s->key[1], !vox);
     if (s->mode == 1) { lv_label_set_text(s->key_lab[0], s->ch_run ? "STOP" : "GO"); lv_label_set_text(s->key_lab[1], "SET"); }
@@ -419,10 +421,10 @@ static void render(Face *s) {
         TXT(s->voxhdr, s->c_vox, b);
         for (u32 r = 0; r < ROWS; r++) {
             lv_obj_t *lab = s->row[r];
-            if (r < ROWS - 1) {
-                i32 idx = (i32)s->hist_n - (i32)(ROWS - 1) + (i32)r;
+            if (s->scroll_back || r < ROWS - 1) {
+                i32 idx = (i32)s->hist_n - (i32)(ROWS - 1) + (i32)r - s->scroll_back;
                 if (idx < 0) { TXT(lab, s->c_row[r], ""); continue; }
-                const Line *l = &s->hist[(u32)idx % (ROWS - 1)];
+                const Line *l = &s->hist[(s->hist_next + LOG_HISTORY - s->hist_n + (u32)idx) % LOG_HISTORY];
                 int old = r + 2 < ROWS;                                        /* not the newest history line: one step quieter */
                 TXT(lab, s->c_row[r], l->t); set_text_color(lab, l->accent ? (old ? MUTED : WHITE_INK) : (old ? MUTED : FACE_INK[t]));
             } else if (s->typing) {
@@ -442,9 +444,23 @@ static void render(Face *s) {
 }
 
 /* ================= input ================= */
+static u8 scroll_limit(Face *s) {
+    return s->hist_n >= ROWS ? s->hist_n - (ROWS - 1) : 0;
+}
+static void scroll_log(Face *s, int older) {
+    int offset = s->scroll_back + (older ? ROWS - 1 : 1 - ROWS);
+    u8 limit = scroll_limit(s);
+    s->scroll_back = offset < 0 ? 0 : offset > limit ? limit : (u8)offset;
+    render(s);
+}
+static void clear_log(Face *s) {
+    s->hist_n = s->hist_next = s->scroll_back = 0;
+    s->q.head = s->q.tail; s->typing = 0; s->vox_hm[0] = 0;
+    render(s);
+}
 static void check_helmet_hold(Face *s, u32 now) {
     if (!s->helmet_held || now - s->helmet_press_t < HELMET_HOLD_MS) return;
-    s->helmet_held = 0;
+    s->helmet_held = s->helmet_taps = 0;
     s->theme = (u8)((s->theme + 1) % THEMES);
     settings_save(s);
     apply_theme(s); place_clock(s); style_tabs(s); render(s);
@@ -453,12 +469,19 @@ static void on_helmet(lv_event_t *e) {
     Face *s = (Face *)lv_event_get_user_data(e);
     switch (lv_event_get_code(e)) {
     case EV_PRESSED: s->helmet_press_t = lv_tick_get(); s->helmet_held = 1; break;
-    case EV_RELEASED:
-        check_helmet_hold(s, lv_tick_get()); /* release between two face ticks */
+    case EV_RELEASED: {
+        u32 now = lv_tick_get();
+        if (s->helmet_held && now - s->helmet_press_t <= TAP_GAP_MS) {
+            if (now - s->helmet_tap_t > TAP_GAP_MS) s->helmet_taps = 0;
+            s->helmet_tap_t = now;
+            if (++s->helmet_taps == 3) { s->helmet_taps = 0; clear_log(s); }
+        } else s->helmet_taps = 0;
+        check_helmet_hold(s, now); /* release between two face ticks */
         s->helmet_held = 0;
         break;
+    }
     case EV_PRESS_LOST:
-    case EV_GESTURE: s->helmet_held = 0; break;
+    case EV_GESTURE: s->helmet_held = s->helmet_taps = 0; break;
     }
 }
 static void on_tab(lv_event_t *e) {
@@ -486,12 +509,6 @@ static void on_clock(lv_event_t *e) {                                           
     if (lv_event_get_code(e) != EV_CLICKED) return;
     s->clock12 ^= 1; s->now = lv_tick_get(); motor_once(1, 1); settings_save(s); place_clock(s); render(s);
 }
-static void on_log(lv_event_t *e) {                                             /* hold the log: clear it */
-    Face *s = (Face *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) != EV_LONG_PRESSED) return;
-    s->now = lv_tick_get(); motor_once(4, 1); s->hist_n = 0; s->q.head = s->q.tail; s->typing = 0; render(s);
-}
-
 /* ================= clock tick ================= */
 static void tick(lv_timer_t *tm) {
     Face *s = (Face *)timer_user_data(tm);
@@ -507,7 +524,13 @@ static void tick(lv_timer_t *tm) {
     } else if (s->typing) {
         u8 c = (u8)s->cur.t[s->cur_len];
         if (c) s->cur_len += tx_len(c);
-        else { mcopy(&s->hist[s->hist_n++ % (ROWS - 1)], &s->cur, sizeof(Line)); s->typing = 0; }
+        else {
+            mcopy(&s->hist[s->hist_next], &s->cur, sizeof(Line));
+            s->hist_next = (s->hist_next + 1) % LOG_HISTORY;
+            if (s->hist_n < LOG_HISTORY) s->hist_n++;
+            if (s->scroll_back && s->scroll_back < scroll_limit(s)) s->scroll_back++;
+            s->typing = 0;
+        }
     }
     if (s->now - s->last_scan >= SCAN_MS) scan_notices(s, 1);
     anim_step(s);
@@ -550,8 +573,6 @@ static Face *face_create(lv_obj_t *root) {
     s->logtitle = mk_text(root, 15, 287, 80, F_LABEL, WHITE_INK, ALIGN_LEFT, "VOX");
     s->voxhdr = mk_text(root, 143, 287, 98, F_LABEL, MUTED, ALIGN_RIGHT, "");
     for (int r=0; r<ROWS; r++) s->row[r] = mk_text(root, 15, 302+13*r, 228, F_LOG, WHITE_INK, ALIGN_LEFT, "");
-    s->logpad = mk_box(root, 10, 284, SCREEN_W - 20, 73, 0, C_BLACK); set_bg_opa(s->logpad, 0);
-    lv_obj_add_flag(s->logpad, FL_CLICKABLE); lv_obj_add_event_cb(s->logpad, on_log, 0, s);
     s->big = mk_text(root, 8, 287, 116, F_CLOCK2, 0xffff, ALIGN_CENTER, "");
     s->sub = mk_text(root, 8, 322, 116, F_LABEL, 0xffff, ALIGN_CENTER, "");
     for (int i = 0; i < 2; i++) {
@@ -568,7 +589,6 @@ static Face *face_create(lv_obj_t *root) {
     s->fx = lv_img_create(root); lv_obj_set_pos(s->fx, 0, 0); show(s->fx, 0);   /* last: on top of everything */
 
     apply_theme(s); place_clock(s); style_tabs(s);
-    tx_wrap(&s->q, "VOX LINK UP", 0);
     scan_notices(s, 0);
     if (s->now < FX_BOOT_UNTIL) fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
     s->spin_t = s->now;
@@ -583,7 +603,7 @@ static Face *face_create(lv_obj_t *root) {
 static void face_run(Face *s, int on) {
     if (!s || !s->timer) return;
     if (on) { s->now = lv_tick_get(); s->spin_t = s->now; lv_timer_resume(s->timer); if (s->spin_timer) lv_timer_resume(s->spin_timer); wm_set_screen_off_disabled(s->keep_on); }
-    else { s->helmet_held = 0; lv_timer_pause(s->timer); if (s->spin_timer) lv_timer_pause(s->spin_timer); if (s->dirty) settings_save(s); wm_set_screen_off_disabled(0); }
+    else { s->helmet_held = s->helmet_taps = 0; lv_timer_pause(s->timer); if (s->spin_timer) lv_timer_pause(s->spin_timer); if (s->dirty) settings_save(s); wm_set_screen_off_disabled(0); }
 }
 /* the face comes back to the screen: the RITES menu may have changed the settings; refresh the status values */
 static void face_enter(Face *s) {

@@ -69,7 +69,7 @@ static void face_cfg_load(SaveFile *f) {                        /* the watch fac
 /* ================= home: window 0x02 ================= */
 typedef struct {
     u32 magic; lv_obj_t *scr; Face *vox;
-    lv_timer_t *healthy_t; u8 pending, busy, pad[2];
+    lv_timer_t *healthy_t; u8 pending, busy, active, pad;
 } Home;
 
 static Home *home_get(void) {
@@ -109,6 +109,7 @@ static void on_healthy(lv_timer_t *t) {
 }
 /* the VOX timer runs only while the home screen is shown and the LCD is on */
 static void home_run(Home *h, int on) {
+    h->active = on;
     face_run(h->vox, on);
 }
 static void on_home_screen(lv_event_t *e) {
@@ -121,11 +122,22 @@ static void on_home_screen(lv_event_t *e) {
     }
     if (code != EV_GESTURE || h->busy) return;
     u32 dir = lv_indev_get_gesture_dir(lv_indev_get_act());
-    if (dir == 4) wm_open(2, MENU_ID, 0, 0xf);                    /* swipe up: the menu (RITES, or the stock list with MENU: STOCK) */
-    else if (dir == 1) wm_open(2, MENU_ID, MENU_ARG_RITES, 0xf);  /* swipe left: always RITES */
-    else if (dir == 8) wm_open(2, QPANEL_ID, 0, 0);               /* swipe down: the stock quick panel */
+    if (h->vox) h->vox->helmet_held = h->vox->helmet_taps = 0;
+    if (dir == 4 || dir == 8) {
+        if (h->vox && h->vox->mode == 0) { scroll_log(h->vox, dir == 8); ui_gesture_consume(); }
+        return;
+    }
+    if (dir == 1) wm_open(2, MENU_ID, 0, 0xf);
+    else if (dir == 2) wm_open(2, QPANEL_ID, 0, 0);
     else return;
     h->busy = 1; motor_once(1, 1); ui_gesture_consume();
+}
+/* Keep RITES reachable when the left swipe opens the stock app list. */
+static void on_rites_shortcut(lv_event_t *e) {
+    Home *h = (Home *)lv_event_get_user_data(e);
+    if (lv_event_get_code(e) != EV_LONG_PRESSED || h->busy) return;
+    h->busy = 1;
+    wm_open(2, MENU_ID, MENU_ARG_RITES, 0xf);
 }
 static lv_obj_t *home_build(int pending) {
     lv_obj_t *scr = lv_obj_create(0);
@@ -134,7 +146,8 @@ static lv_obj_t *home_build(int pending) {
     fill8(h, 0, sizeof(Home)); h->magic = HOME_MAGIC; h->scr = scr;
     USER_DATA(scr) = h;
     h->vox = face_create(scr);                                   /* keeps the display on only with SCREEN: ON (RITES) */
-    if (!h->vox) mk_text(scr, 14, 150, 228, FT_LOG, C_FG[0], ALIGN_CENTER, "COGITATOR FAULT\nSWIPE UP: RITES");
+    if (h->vox) lv_obj_add_event_cb(h->vox->tab[0], on_rites_shortcut, EV_LONG_PRESSED, h);
+    else mk_text(scr, 14, 150, 228, FT_LOG, C_FG[0], ALIGN_CENTER, "COGITATOR FAULT\nSWIPE UP: RITES");
     if (pending) { h->pending = 1; h->healthy_t = lv_timer_create(on_healthy, HEALTHY_MS, h); }
     lv_obj_add_event_cb(scr, on_home_screen, 0, h);
     return scr;
@@ -156,14 +169,26 @@ __attribute__((section(".text.entry"))) u32 home_create(u32 a, u32 b, u32 c, u32
 __attribute__((section(".text.hook.home_event"))) u32 home_event(u32 cls, u32 kind, u32 data, u32 d) {
     if (is_stock(BOOT_HOME_STOCK)) return TRAMP(TR_HOME(TR_EVENT))(cls, kind, data, d);
     cls &= 0xff; kind &= 0xff;
-    if (cls != 0) return 0;
     Home *h = home_get();
+    int accepts_short_press = h && h->active && !h->busy && h->vox;
+    if (cls == 1 && kind == 6 && accepts_short_press) {
+        Face *s = h->vox;
+        s->now = lv_tick_get();
+        scan_notices(s, 0); /* mark messages already in the inbox before clearing */
+        s->helmet_held = s->helmet_taps = 0;
+        s->mode = 0;
+        style_tabs(s);
+        clear_log(s);
+        fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
+        return 0;
+    }
+    if (cls != 0) return 0;
     switch (kind) {
     case 0: wm_set_current(WF_ID); if (h) { h->busy = 0; home_run(h, 1); face_enter(h->vox); } return 0;     /* entered */
     case 1: if (h) { home_run(h, 0); home_healthy(h); } else wm_set_screen_off_disabled(0); return 0;        /* left */
     case 2: if (h) home_run(h, 0); return 0;                                              /* LCD off */
     case 3: if (h) { home_run(h, 1); face_enter(h->vox); } return 0;                       /* LCD on: resume the watch face */
-    case 8: return 0x2c4;                                                                  /* side-key policy of the stock windows */
+    case 8: return accepts_short_press ? (0x2c4u & ~(1u << 6)) : 0x2c4u;
     }
     return 0;                                                                              /* 6, 7, 9: no swipe-back of the manager's own */
 }
