@@ -122,7 +122,7 @@ static void on_home_screen(lv_event_t *e) {
     }
     if (code != EV_GESTURE || h->busy) return;
     u32 dir = lv_indev_get_gesture_dir(lv_indev_get_act());
-    if (h->vox) h->vox->helmet_held = h->vox->helmet_taps = 0;
+    if (h->vox) h->vox->helmet_held = 0;
     if (dir == 4 || dir == 8) {
         if (h->vox && h->vox->mode == 0) { scroll_log(h->vox, dir == 8); ui_gesture_consume(); }
         return;
@@ -175,7 +175,7 @@ __attribute__((section(".text.hook.home_event"))) u32 home_event(u32 cls, u32 ki
         Face *s = h->vox;
         s->now = lv_tick_get();
         scan_notices(s, 0); /* mark messages already in the inbox before clearing */
-        s->helmet_held = s->helmet_taps = 0;
+        s->helmet_held = 0;
         s->mode = 0;
         style_tabs(s);
         clear_log(s);

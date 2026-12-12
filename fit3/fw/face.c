@@ -40,7 +40,6 @@
 #define SCAN_MS 5000
 #define ROWS 4
 #define LOG_HISTORY 32
-#define TAP_GAP_MS 400u
 #define SAVE_PATH "/user/dw_face.sav"
 #define SAVE_MAGIC 0x33465744u                                                  /* "DWF3" */
 
@@ -201,7 +200,7 @@ typedef struct {
     lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS];
     lv_obj_t *tab[3], *tab_lab[3], *big, *sub, *key[2], *key_lab[2], *fx;
     lv_timer_t *timer, *spin_timer;
-    u8 helmet_held, helmet_taps; u32 helmet_press_t, helmet_tap_t;
+    u8 helmet_held; u32 helmet_press_t;
     u8 fx_kind, fx_i, fx_n, spin_i; u32 fx_t, fx_ms, spin_t, status_t;
     char c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_steps[20], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
     PixFont f_clock2, f_pct, f_small2, f_label, f_tab, f_log;
@@ -460,7 +459,7 @@ static void clear_log(Face *s) {
 }
 static void check_helmet_hold(Face *s, u32 now) {
     if (!s->helmet_held || now - s->helmet_press_t < HELMET_HOLD_MS) return;
-    s->helmet_held = s->helmet_taps = 0;
+    s->helmet_held = 0;
     s->theme = (u8)((s->theme + 1) % THEMES);
     settings_save(s);
     apply_theme(s); place_clock(s); style_tabs(s); render(s);
@@ -469,19 +468,12 @@ static void on_helmet(lv_event_t *e) {
     Face *s = (Face *)lv_event_get_user_data(e);
     switch (lv_event_get_code(e)) {
     case EV_PRESSED: s->helmet_press_t = lv_tick_get(); s->helmet_held = 1; break;
-    case EV_RELEASED: {
-        u32 now = lv_tick_get();
-        if (s->helmet_held && now - s->helmet_press_t <= TAP_GAP_MS) {
-            if (now - s->helmet_tap_t > TAP_GAP_MS) s->helmet_taps = 0;
-            s->helmet_tap_t = now;
-            if (++s->helmet_taps == 3) { s->helmet_taps = 0; clear_log(s); }
-        } else s->helmet_taps = 0;
-        check_helmet_hold(s, now); /* release between two face ticks */
+    case EV_RELEASED:
+        check_helmet_hold(s, lv_tick_get()); /* release between two face ticks */
         s->helmet_held = 0;
         break;
-    }
     case EV_PRESS_LOST:
-    case EV_GESTURE: s->helmet_held = s->helmet_taps = 0; break;
+    case EV_GESTURE: s->helmet_held = 0; break;
     }
 }
 static void on_tab(lv_event_t *e) {
@@ -603,7 +595,7 @@ static Face *face_create(lv_obj_t *root) {
 static void face_run(Face *s, int on) {
     if (!s || !s->timer) return;
     if (on) { s->now = lv_tick_get(); s->spin_t = s->now; lv_timer_resume(s->timer); if (s->spin_timer) lv_timer_resume(s->spin_timer); wm_set_screen_off_disabled(s->keep_on); }
-    else { s->helmet_held = s->helmet_taps = 0; lv_timer_pause(s->timer); if (s->spin_timer) lv_timer_pause(s->spin_timer); if (s->dirty) settings_save(s); wm_set_screen_off_disabled(0); }
+    else { s->helmet_held = 0; lv_timer_pause(s->timer); if (s->spin_timer) lv_timer_pause(s->spin_timer); if (s->dirty) settings_save(s); wm_set_screen_off_disabled(0); }
 }
 /* the face comes back to the screen: the RITES menu may have changed the settings; refresh the status values */
 static void face_enter(Face *s) {
