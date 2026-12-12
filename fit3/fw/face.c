@@ -59,6 +59,7 @@ static const u16 FACE_INK[THEMES] = { 0x74ff, 0xfbae, 0xedea, 0x6ed9, 0xd5b0, 0x
 /* Same frame rectangles as gen_fit3_helmet.PORTRAITS, centred on (128,97). */
 static const u8 HELMET_SIZE[THEMES][2] = {{119,94},{112,99},{114,94},{88,90},{98,93},{104,101}};
 #define hr_current() F(0x2c0cf38c, u32, (void))()
+#define hr_last(buf) F(0x2c0cf3d0, u32, (void *))(buf)
 /* Stock health DB loads stress-last.rec into this aligned, 16-byte record.
    The point and continuous service records carry time at +0 and score at +6. */
 typedef struct { u32 timestamp; short timezone; u8 score, rest[9]; } StressRecord;
@@ -396,7 +397,16 @@ static void render(Face *s) {
         if (bat <= 100) put(putn(b, bat, 1), "%"); else put(b, "--");
         TXT(s->pct, s->c_pct, b);
         u32 hr = hr_current();
-        if (hr && hr < 255) putn(b, hr, 1); else put(b, "--");
+        if (hr && hr < 255) {
+            putn(b, hr, 1);
+        } else {
+            u32 last[3] = {0};
+            put(b, "--");
+            if (hr_last(last) && last[0]) {
+                u8 bpm = ((const u8 *)last)[6];
+                if (bpm && bpm < 255) putn(put(b, "~"), bpm, 1);
+            }
+        }
         TXT(s->heart, s->c_heart, b);
         u32 timestamp = LAST_STRESS->timestamp, score = LAST_STRESS->score;
         if (timestamp && score <= 100) putn(b, score, 1); else put(b, "--");

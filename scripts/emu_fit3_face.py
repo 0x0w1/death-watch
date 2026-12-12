@@ -195,6 +195,18 @@ def main(argv):
 
     state["battery"] = float("nan"); health(0, 0, 0); run(18)
     check(list(labels().values()).count("--") == 3, "missing HR, stress and battery stay unavailable")
+    # The stock last-HR getter reads this 12-byte health-service record.
+    def last_heart(timestamp, bpm):
+        e.write(0x20108348, struct.pack("<I2xB5x", timestamp, bpm))
+    last_heart(1234, 76); run(18)
+    check(by_text("~76"), "stored HR remains visible between live readings")
+    health(255, 0, 0); run(18)
+    check(by_text("~76"), "invalid live HR uses the last measurement")
+    last_heart(0, 76); run(18)
+    check(not by_text("~76") and list(labels().values()).count("--") == 3, "undated HR record is unavailable")
+    last_heart(1234, 255); run(18)
+    check(list(labels().values()).count("--") == 3, "invalid stored HR is unavailable")
+    last_heart(1234, 76)
     state["battery"] = 36
     health(83, 1001, 0); e.w32(daily_steps_addr, 99999); run(18)
     check(by_text("83") and by_text("0") and by_text("99,999"), "live HR, valid zero stress and five-digit daily steps")
