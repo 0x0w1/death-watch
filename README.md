@@ -1,8 +1,8 @@
-# Death Watch: Vox Terminal
+# Warhammer 40K: Vox Relay
 
 [한국어](REAME.KR.MD)
 
-Death Watch turns a Galaxy Watch home screen into a Warhammer 40,000 vox terminal. On Wear OS, messages appear one character at a time on a black AMOLED screen, with a short beep and a 15 ms vibration for each character. The Galaxy Fit3 version has its own firmware, animated helmet faces and a notification log.
+Vox Relay turns a Galaxy Watch home screen into a Warhammer 40,000 vox terminal. On Wear OS, messages appear one character at a time on a black AMOLED screen, with a short beep and a 15 ms vibration for each character. The Galaxy Fit3 version has its own firmware, animated helmet faces and a notification log.
 
 This is an unofficial fan project for personal sideloading. Warhammer 40,000 and its associated names belong to Games Workshop.
 

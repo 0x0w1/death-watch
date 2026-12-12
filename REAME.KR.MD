@@ -1,4 +1,4 @@
-# Death Watch: Vox Terminal
+# Warhammer 40K: Vox Relay
 
 [English](README.md)
 
@@ -32,7 +32,7 @@ v0.14.0은 단위 테스트 33개와 에뮬레이터 검사 90개를 통과했�
 ## 구조
 
 ```
-death-watch/
+warhammer-40k-vox-relay/
   app/                                   홈 런처 (com.astartes.voxterminal)
     src/main/java/com/astartes/voxterminal/
       MainActivity.kt                  HOME 엔트리, 몰입형 전체 화면, LockTask, 회전 베젤(onGenericMotionEvent)
