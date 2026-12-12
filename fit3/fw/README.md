@@ -36,7 +36,7 @@ RITES에서 `HELMET:`을 바꾸면 해당 헬멧의 배치·배경·강조색을
 
 ## 헬멧 종류
 
-![v0.10.0 도트 헬멧 여섯 종 시계 화면](../concepts/six-imagegen/watch-ui/six-faces.png)
+![v0.13.1 에뮬레이터 화면에서 회전하는 여섯 헬멧](media/watch-faces.gif)
 
 RITES 메뉴의 `HELMET:`을 누를 때마다 아래 순서로 바뀝니다. 기존 설정 파일의 챕터 번호 0~5는 같은 순번의 헬멧으로 이어집니다.
 
