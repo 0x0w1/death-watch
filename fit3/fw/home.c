@@ -77,6 +77,26 @@ static Home *home_get(void) {
     Home *h = (Home *)USER_DATA(s);
     return h && h->magic == HOME_MAGIC ? h : 0;
 }
+/* Both stock GUI paths (live and LCD wake) request this popup only for a phone
+ * message on the home screen. The LCD path shares its call with other alerts. */
+__attribute__((section(".text.hook.message_popup")))
+u32 message_popup(u32 op, u32 id, u32 arg, u32 anim, u32 enter, u32 leave, u32 defer) {
+    if (op == 5 && id == 0x19 && arg == 0x20116154u && !is_stock(BOOT_HOME_STOCK)) {
+        Home *h = home_get();
+        if (h && h->vox) {
+            Face *s = h->vox;
+            s->now = lv_tick_get();
+            s->mode = 0;
+            style_tabs(s);
+            scan_notices(s, 0);
+            s->fx_n = 0;
+            show(s->fx, 0);
+            render(s);
+            return 0;
+        }
+    }
+    return F(0x2c225198, u32, (u32,u32,u32,u32,u32,u32,u32))(op,id,arg,anim,enter,leave,defer);
+}
 /* the boot counted in CFG_PATH survived: clear it */
 static void home_healthy(Home *h) {
     if (!h->pending) return;
@@ -164,7 +184,9 @@ static const WinName MN_NAMES[] = {
 };
 typedef struct {
     u32 magic; lv_obj_t *scr, *list, *row[MN_ROWS], *b_face, *l_face, *b_menu, *l_menu, *b_theme, *l_theme, *b_clock, *l_clock, *b_screen, *l_screen, *note;
-    i16 win[MN_ROWS]; u8 nrow, theme, busy, pad; Cfg cfg; SaveFile face;
+    lv_obj_t *title, *rule, *section;
+    struct { lv_obj_t *box, *label; } key[MN_ROWS + 5];
+    i16 win[MN_ROWS]; u8 nrow, nkeys, busy; Cfg cfg; SaveFile face;
 } Menu;
 
 static Menu *menu_get(void) {
@@ -179,10 +201,29 @@ static char *put_name(char *b, i32 win) {
 }
 static lv_obj_t *mn_key(Menu *m, i32 y, lv_obj_t **lab, void (*cb)(lv_event_t *)) {
     lv_obj_t *k = mk_box(m->list, 6, y, SCREEN_W - 12, MN_ROW_H, 2, C_KEYBG);
-    set_border_width(k, 1); set_border_color(k, C_DIM[m->theme]);
-    *lab = mk_text(k, 12, 13, SCREEN_W - 36, FT_LOG, C_FG[m->theme], ALIGN_LEFT, "");
+    set_border_width(k, 1);
+    *lab = mk_text(k, 12, 13, SCREEN_W - 36, FT_LOG, WHITE_INK, ALIGN_LEFT, "");
+    m->key[m->nkeys].box = k;
+    m->key[m->nkeys++].label = *lab;
     lv_obj_add_event_cb(k, cb, 0, m);
     return k;
+}
+/* Each menu uses the same highlight as its watch face, on two dark surfaces. */
+static void menu_colors(Menu *m) {
+    static const u16 backdrop[THEMES] = { 0x0023, 0x1801, 0x1060, 0x0042, 0x1041, 0x1002 };
+    static const u16 panel[THEMES] = { 0x08e9, 0x38c4, 0x31a2, 0x0966, 0x2964, 0x2948 };
+    u8 theme = m->face.theme;
+    u16 ink = FACE_INK[theme];
+    set_bg_color(m->scr, backdrop[theme]);
+    set_text_color(m->title, ink);
+    set_bg_color(m->rule, ink);
+    set_text_color(m->section, ink);
+    set_text_color(m->note, WHITE_INK);
+    for (u32 i = 0; i < m->nkeys; i++) {
+        set_bg_color(m->key[i].box, panel[theme]);
+        set_border_color(m->key[i].box, ink);
+        set_text_color(m->key[i].label, ink);
+    }
 }
 static void menu_labels(Menu *m) {
     lv_label_set_text(m->l_face, m->cfg.home_stock ? "FACE: STOCK" : "FACE: VOX");
@@ -200,7 +241,7 @@ static void on_face_cfg(lv_event_t *e) {
     else if (t == m->b_clock) f.clock12 ^= 1;
     else if (t == m->b_screen) f.keep_on ^= 1;
     else return;
-    blob_save(SAVE_PATH, &f, sizeof f); m->face = f; motor_once(1, 1); menu_labels(m);
+    blob_save(SAVE_PATH, &f, sizeof f); m->face = f; if (t == m->b_theme) menu_colors(m); motor_once(1, 1); menu_labels(m);
 }
 static void on_cfg(lv_event_t *e) {
     Menu *m = (Menu *)lv_event_get_user_data(e); lv_obj_t *t = lv_event_get_target(e);
@@ -225,11 +266,10 @@ static lv_obj_t *menu_build(const Cfg *cfg) {
     lv_obj_t *scr = lv_obj_create(0);
     lv_obj_clear_flag(scr, FL_SCROLLABLE); set_bg_color(scr, C_BLACK); set_bg_opa(scr, 255);
     Menu *m = (Menu *)app_malloc(sizeof(Menu)); if (!m) return scr;
-    fill8(m, 0, sizeof(Menu)); m->magic = MENU_MAGIC; m->scr = scr; m->cfg = *cfg; face_cfg_load(&m->face); m->theme = m->face.theme;
+    fill8(m, 0, sizeof(Menu)); m->magic = MENU_MAGIC; m->scr = scr; m->cfg = *cfg; face_cfg_load(&m->face);
     USER_DATA(scr) = m;
-    u32 t = m->theme;
-    mk_text(scr, 0, 8, SCREEN_W, FT_LOG, C_MID[t], ALIGN_CENTER, "// RITES OF ACCESS //");
-    mk_box(scr, 6, 38, SCREEN_W - 12, 1, 0, C_DIM[t]);
+    m->title = mk_text(scr, 0, 8, SCREEN_W, FT_LOG, WHITE_INK, ALIGN_CENTER, "// RITES OF ACCESS //");
+    m->rule = mk_box(scr, 6, 38, SCREEN_W - 12, 1, 0, C_BLACK);
     lv_obj_t *l = m->list = lv_obj_create(scr);
     lv_obj_set_size(l, SCREEN_W, SCREEN_H - MN_TOP); lv_obj_set_pos(l, 0, MN_TOP);
     set_bg_opa(l, 0); set_border_width(l, 0); set_radius(l, 0); set_pad_all(l, 0); lv_obj_set_scrollbar_mode(l, 0);
@@ -243,15 +283,15 @@ static lv_obj_t *menu_build(const Cfg *cfg) {
         y += MN_ROW_H + MN_GAP;
     }
     y += 10;
-    mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, C_DIM[t], ALIGN_LEFT, "-- COGITATOR CFG --"); y += 30;
+    m->section = mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, WHITE_INK, ALIGN_LEFT, "-- COGITATOR CFG --"); y += 30;
     m->b_theme = mn_key(m, y, &m->l_theme, on_face_cfg); y += MN_ROW_H + MN_GAP;
     m->b_clock = mn_key(m, y, &m->l_clock, on_face_cfg); y += MN_ROW_H + MN_GAP;
     m->b_screen = mn_key(m, y, &m->l_screen, on_face_cfg); y += MN_ROW_H + MN_GAP;
     m->b_face = mn_key(m, y, &m->l_face, on_cfg); y += MN_ROW_H + MN_GAP;
     m->b_menu = mn_key(m, y, &m->l_menu, on_cfg); y += MN_ROW_H + MN_GAP;
-    m->note = mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, C_ACC[t], ALIGN_LEFT, cfg->safe ? "SAFE MODE TRIPPED" : "");
+    m->note = mk_text(l, 12, y, SCREEN_W - 24, FT_LOG, WHITE_INK, ALIGN_LEFT, cfg->safe ? "SAFE MODE TRIPPED" : "");
     mk_box(l, 0, y + 40, 1, 1, 0, C_BLACK);                     /* room under the last line */
-    menu_labels(m);
+    menu_colors(m); menu_labels(m);
     lv_obj_add_event_cb(scr, on_menu_screen, 0, m);
     return scr;
 }

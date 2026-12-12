@@ -202,7 +202,8 @@ def main(argv):
     click(next(o for o in walk(scr) if tab("CHRONO") in children(e, o))); run(2)
     L = set(labels().values()); check("00:00" in L and "STOPWATCH" in L and "GO" in L, "CHRONO tab: 00:00, STOPWATCH, GO")
     redraw(); s.png(os.path.join(out, "chrono.png"), 2)
-    click([o for o in walk(scr) if tab("TALLY") in children(e, o)][0]); run(2)
+    tally_button = next(o for o in walk(scr) if tab("TALLY") in children(e, o))
+    click(tally_button); run(2)
     L = set(labels().values()); check("0000" in L and "+1" in L, "TALLY tab: 0000, +1")
     for hour, period in ((0, "AM"), (12, "PM")):
         state["hour"] = hour; run(2)
@@ -221,6 +222,13 @@ def main(argv):
     for index in range(6):
         if index:
             click(menu_key("HELMET: " + helmets[index-1]))
+        s.show(menu)
+        def pixel(x, y): return struct.unpack_from("<H", s.fb, 2 * (y * 256 + x))[0]
+        ink = (0x74ff, 0xfbae, 0xedea, 0x6ed9, 0xd5b0, 0xc5f5)[index]
+        panel = (0x08e9, 0x38c4, 0x31a2, 0x0966, 0x2964, 0x2948)[index]
+        check(pixel(100, 38) == ink and pixel(210, 65) == panel, "live menu palette: " + helmets[index])
+        s.png(os.path.join(out, "menu-%d.png" % index), 1)
+        s.show(scr)
         e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000)
         run(34); redraw()
         check(by_text(helmets[index]) and by_text("09:15:30") and by_text("PM") and
@@ -249,6 +257,43 @@ def main(argv):
     before = len(opened)
     lcd(3); run(22)
     check(not any(n.startswith("dw_n") for n in opened[before:]), "unchanged inbox is not replayed on wake")
+    # Run the real live-message dispatcher with the VOX home as current window.
+    # Capture stock navigation so both forwarding and suppression are observable.
+    requests = []
+    def request(em):
+        requests.append(tuple(em.arg(i) for i in range(7)))
+        return 0
+    e.hook(0x2c225198, request)
+    e.hook(0x2c224d90, lambda em: 2)
+    event = e.alloc(8)
+    e.write(event, struct.pack("<II", 0x23, 123))
+    click(tally_button)
+    inbox[group_id].append((778, "민지", "도착했어"))
+    e.call(0x2c21f0dc, event, max_insns=400_000_000)
+    run(20)
+    check(not requests and by_text("민지: 도착했어"), "live message opens VOX from TALLY without stock navigation")
+    redraw(); s.png(os.path.join(out, "direct-vox.png"), 2)
+
+    # Replay the exact call encoded in the LCD wake handler. This site is also
+    # used by other alert types, including calls with a different window ID.
+    from build_fit3_fw import branch_target
+    wake_site = 0x2c14bd00
+    insn = e.u32(wake_site)
+    kind, target = branch_target(insn & 0xffff, insn >> 16, wake_site)
+    assert kind == "bl"
+    popup = (5, 0x19, 0x20116154, 0, 16, 16, 1)
+    lcd(2)
+    inbox[group_id].append((779, "가족", "잘 자"))
+    e.call(target, *popup, max_insns=400_000_000)
+    lcd(3); run(20)
+    check(not requests and by_text("가족: 잘 자"), "wake message appears in VOX without opening the icon popup")
+    for args in ((5, 0x91, 123, 0, 16, 16, 1), (5, 0x19, 456, 0, 16, 16, 1)):
+        e.call(target, *args)
+        check(requests[-1:] == [args], "other alert is forwarded with all seven arguments")
+    boot_word = 0x200fb4e4 + 0x10 * 0x30 + 0x14
+    e.w32(boot_word, 0xd3a70001)
+    e.call(target, *popup)
+    check(requests[-1:] == [popup], "stock face retains the stock phone popup")
     print("%d of %d checks passed" % (sum(res), len(res)))
     return 0 if all(res) else 1
 

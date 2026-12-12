@@ -415,6 +415,14 @@ def build(stock, out, tk, windows, bluetooth_patches, allow_ext, analyze, langua
         hooks, notes = plan(orig, bp, syms, windows, allow_ext)
     except Refused as e:
         sys.exit("refused: %s" % e)
+    # R390XXU0AZA3 phone-message presentation on LCD wake and live delivery.
+    # Only replace the GUI request. Stock storage, wake policy and other alerts stay in place.
+    if 0x02 in windows:
+        for site in (0x2c14bd00, 0x2c21f13c):
+            offset = bp.at(site)
+            if orig[offset:offset + 4] != encode_bl(site, 0x2c225198):
+                sys.exit("unexpected stock popup request at %#x" % site)
+            raw[offset:offset + 4] = encode_bl(site, syms["message_popup"])
     lend = bp.FREE_START + len(loader)
     if lend > bp.FREE_END: sys.exit("the loader (%d bytes) does not fit the free flash (%d bytes)" % (len(loader), bp.FREE_END - bp.FREE_START))
     if len(loader) > LOADER_MAX:
