@@ -7,7 +7,7 @@ own LVGL) and checks what it draws:
   - the dossier: helmet title, the date in the Korean form (system language 28), the time, the battery
   - a Hangul notification: the incoming-transmission animation, the log rows wrapped between words, every Hangul character of both lines found on screen pixel for
     pixel (Fusion Pixel 12px Monospaced KR at native size, fit3/fw/fonts.h) in the colour of its line
-  - a tap on the time switches to 12 h (AM/PM); another language gives "Dec. 10. 2026"; the CHRONO and TALLY tabs
+  - a tap on the time switches to 12 h (AM/PM); another language gives "Dec. 10. 2026"; the CHRONO and TALLY modes
 Writes pictures of the screen into outdir.
 
     FIT3_TOOLKIT=~/src/fit3-toolkit ~/src/fit3-toolkit/local/venv/bin/python -I scripts/emu_fit3_face.py stock-aza3.bin [outdir [built-package.bin]]     # make fit3-fw-emu STOCK=...
@@ -31,7 +31,7 @@ LINES = ["엄마: 밥 먹었니?", "똠얌꿍 뷁 ㅋㅋ OK"]                   
 def sh(*a): return subprocess.run(a, check=True, capture_output=True, text=True).stdout
 
 
-def find(fb, mask, color, W=256, y0=300, y1=357):
+def find(fb, mask, color, W=256, y0=268, y1=386):
     """(x, y) where the screen shows exactly `mask` in `color` (and nothing of that colour around it in the box), or None"""
     px = lambda x, y: fb[(y * W + x) * 2] | fb[(y * W + x) * 2 + 1] << 8
     h, w = len(mask), len(mask[0]); on = [(x, y) for y in range(h) for x in range(w) if mask[y][x]]; x0, yy0 = on[0]
@@ -111,6 +111,12 @@ def main(argv):
     e.uc.mem_map(daily_steps_addr & ~0xfff, 0x1000)
     e.w32(daily_steps_addr, state["steps"])
     e.w32(0x20107df8, 50000)
+    def health(bpm, timestamp, score):
+        e.write(0x20108364, bytes([bpm]))  # RAM sampled by the stock current-HR getter
+        rec = e.alloc(16)
+        e.write(rec, struct.pack("<IhB9x", timestamp, 540, score))
+        e.call(0x2c0df4fc, rec)  # stock stress DB updates the in-memory last record
+    health(74, 1000, 38)
     group_id = 0x1037
     inbox = {group_id: [(776, "APP", "READY")]}
     def notice_group(em):
@@ -177,16 +183,22 @@ def main(argv):
     check(angles == [(angles[0]+i) % HELM_FRAMES for i in range(33)],
           "two continuous 16-frame turns in 4000 ms")
     L = set(labels().values())
-    for t in ("ASSAULT", "2026. 12. 10", "21:15:30", "87%", "STEPS 4321", "APP: READY"): check(t in L, "label %r" % t)
+    for t in ("74", "38", "2026. 12. 10", "21:15:30", "87%", "4,321", "APP: READY"): check(t in L, "label %r" % t)
     redraw(); s.png(os.path.join(out, "face.png"), 2)
 
     e.w32(daily_steps_addr, 9090); run(18)
-    check(e.call(0x2c0c8d78) == 59090 and by_text("STEPS 9090"), "synced history is excluded from daily steps")
+    check(e.call(0x2c0c8d78) == 59090 and by_text("9,090"), "synced history is excluded from daily steps")
     state.update(battery=100, steps=0); e.w32(daily_steps_addr, 0); run(18)
-    check(by_text("100%") and by_text("STEPS 0"), "battery update and daily step reset")
+    check(by_text("100%") and by_text("0"), "battery update and daily step reset")
     state.update(battery=36, steps=12345); e.w32(daily_steps_addr, 12345); run(18)
-    check(by_text("36%") and by_text("STEPS 12345"), "live step and battery updates")
+    check(by_text("36%") and by_text("12,345"), "live step and battery updates")
 
+    state["battery"] = float("nan"); health(0, 0, 0); run(18)
+    check(list(labels().values()).count("--") == 3, "missing HR, stress and battery stay unavailable")
+    state["battery"] = 36
+    health(83, 1001, 0); e.w32(daily_steps_addr, 99999); run(18)
+    check(by_text("83") and by_text("0") and by_text("99,999"), "live HR, valid zero stress and five-digit daily steps")
+    health(72, 1002, 38); run(18)
     check(not pulses, "startup text and existing inbox are silent")
     inbox[group_id].append((777, TITLE, TEXT)); n0 = len(opened)
     for _ in range(90):                                                          # past the 5 s scan
@@ -214,21 +226,22 @@ def main(argv):
     e.write(SYS_LANG, bytes([7])); run(2)                                       # language_en_rUS
     check("Dec. 10. 2026" in set(labels().values()), "another system language: Dec. 10. 2026")
     redraw(); s.png(os.path.join(out, "face-en-12h.png"), 2)
-    tab = lambda t: next(o for o, x in labels().items() if x == t)
-    click(next(o for o in walk(scr) if tab("CHRONO") in children(e, o))); run(2)
-    L = set(labels().values()); check("00:00" in L and "STOPWATCH" in L and "GO" in L, "CHRONO tab: 00:00, STOPWATCH, GO")
+    mode_title = by_text("VOX")
+    click(mode_title); run(2)
+    check(by_text("CHRONO") and by_text("STOPWATCH") and by_text("GO"), "VOX title opens CHRONO")
     redraw(); s.png(os.path.join(out, "chrono.png"), 2)
-    tally_button = next(o for o in walk(scr) if tab("TALLY") in children(e, o))
-    click(tally_button); run(2)
-    L = set(labels().values()); check("0000" in L and "+1" in L, "TALLY tab: 0000, +1")
+    click(mode_title); run(2)
+    check(by_text("TALLY") and by_text("0000") and by_text("+1"), "CHRONO title opens TALLY")
     for hour, period in ((0, "AM"), (12, "PM")):
         state["hour"] = hour; run(2)
         check(by_text("12:15:30") and by_text(period), "midnight/noon: 12:15:30 " + period)
     state["hour"] = 21
     # Click the actual RITES controls and deliver the home window's entered event.
     # Keep the watch face active on our emulated display for framebuffer checks.
-    vox_tabs = {o for o, text in labels().items() if text == "VOX"}
-    click(next(o for o in walk(scr) if vox_tabs.intersection(children(e,o))))
+    click(mode_title)
+    def helmet_is(index):
+        return any(e.u32(o) == A["img_class"] and "/dw_h%d" % index in e.cstr(e.call(0x2c29109c, o))
+                   for o in walk(scr))
     menu = e.call(0x2c210898, 0, 0, 0, 0, max_insns=400_000_000)
     def menu_key(text):
         label = next(o for o in walk(menu) if e.u32(o)==A["label_class"]
@@ -247,18 +260,18 @@ def main(argv):
         s.show(scr)
         e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000)
         run(34); redraw()
-        check(by_text(helmets[index]) and by_text("09:15:30") and by_text("PM") and
+        check(helmet_is(index) and by_text("09:15:30") and by_text("PM") and
               by_text("Dec. 10. 2026"), "return from RITES: " + helmets[index])
         frame = open(os.path.join(files, next(n for n in reversed(opened) if n.startswith("dw_h%d" % index))), "rb").read()
         header, = struct.unpack_from("<I", frame)
         width, height = (header >> 10) & 2047, header >> 21
-        x, y = ((69,70),(109,74),(71,158),(84,71),(78,163),(76,71))[index]
+        x, y = (256-width)//2, 97-height//2
         region = b"".join(s.fb[2*((y+j)*256+x):2*((y+j)*256+x+width)] for j in range(height))
         check(region == rgb565(frame), "rotating helmet at design coordinates: " + helmets[index])
         s.png(os.path.join(out, "layout-%d.png" % index), 1)
     click(menu_key("CLOCK: 12H"))
     e.call(0x2c1dc4b4, 0, 0, 0, 0, max_insns=400_000_000); run(2)
-    check(by_text("21:15:30") and not by_text("PM") and by_text("SKULL"), "RITES clock toggle retains helmet")
+    check(by_text("21:15:30") and not by_text("PM") and helmet_is(5), "RITES clock toggle retains helmet")
     check("dw_hg.bin" in opened, "the Hangul tables were read from /nand/system/image/dw_hg.bin")
     def lcd(kind):
         e.call(0x2c1dc4b4, 0, kind, 0, 0, max_insns=400_000_000)
@@ -283,7 +296,7 @@ def main(argv):
     e.hook(0x2c224d90, lambda em: 2)
     event = e.alloc(8)
     e.write(event, struct.pack("<II", 0x23, 123))
-    click(tally_button)
+    click(mode_title); click(mode_title)
     prior_pulses = len(pulses)
     inbox[group_id].append((778, "민지", "도착했어"))
     e.call(0x2c21f0dc, event, max_insns=400_000_000)
@@ -316,19 +329,19 @@ def main(argv):
         e.call(TIMER_HANDLER, max_insns=4_000_000_000)
     check(e.u32(helmet + 0x24) & 2, "rotating helmet accepts touch")
     touch(1); advance(4999)
-    check(by_text("SKULL"), "helmet stays at 4999 ms")
+    check(helmet_is(5), "helmet stays at 4999 ms")
     touch(8); advance(100)
-    check(by_text("SKULL"), "early release cancels hold")
+    check(helmet_is(5), "early release cancels hold")
     touch(1); advance(2000); touch(3); advance(3200)
-    check(by_text("SKULL"), "sliding off cancels hold")
+    check(helmet_is(5), "sliding off cancels hold")
     touch(1); advance(3000); lcd(2); advance(3000); lcd(3); advance(60)
-    check(by_text("SKULL"), "screen off cancels hold")
+    check(helmet_is(5), "screen off cancels hold")
     touch(1); advance(5000)
-    check(by_text("ASSAULT"), "five-second hold wraps SKULL to ASSAULT before release")
+    check(helmet_is(0), "five-second hold wraps SKULL to ASSAULT before release")
     advance(6000); touch(8)
-    check(by_text("ASSAULT"), "continuous hold advances only once")
+    check(helmet_is(0), "continuous hold advances only once")
     touch(1); advance(5000); touch(8); lcd(3)
-    check(by_text("VANGUARD"), "new press advances again and selection survives settings reload")
+    check(helmet_is(1), "new press advances again and selection survives settings reload")
     new_menu = e.call(0x2c210898, 0, 0, 0, 0, max_insns=400_000_000)
     check(any(e.u32(o) == A["label_class"] and e.cstr(e.call(A["label_get_text"], o)) == "HELMET: VANGUARD"
               for o in walk(new_menu)), "RITES loads the helmet chosen by touch")
@@ -353,7 +366,7 @@ def main(argv):
     tap_helmet(); tap_helmet()
     check(by_text("L: 6"), "two quick helmet taps preserve the log")
     tap_helmet()
-    check(by_text("L: 6") and by_text("VANGUARD"), "three quick helmet taps preserve the log and helmet")
+    check(by_text("L: 6") and helmet_is(1), "three quick helmet taps preserve the log and helmet")
     inbox[group_id].append((807, "L", "NEW")); lcd(3); run(25)
     check(by_text("L: NEW"), "new messages still arrive after helmet taps")
     def key_policy(): return e.call(0x2c1dc4b4, 0, 8, 0, 0)
@@ -369,21 +382,20 @@ def main(argv):
     e.hook(0x2c26a35c, lambda em: 0)  # no active workout timer
     key_message = e.alloc(8)
     e.write(key_message, struct.pack("<HHI", 0x406, 0, 0))
-    click(tally_button)
+    click(mode_title); click(mode_title)
     before_reset = len(opened)
     e.call(0x2c225f2c, key_message, max_insns=400_000_000)
     run(30)
     reset_frames = list(dict.fromkeys(n for n in opened[before_reset:] if n.startswith("dw_b")))
     expected = [gen_fit3_fx.name("b", 0 if i < 2 else 1, i) for i in range(gen_fit3_fx.FX_BOOT)]
-    check(reset_frames == expected and by_text("--:--") and not by_text("L: NEW") and by_text("VANGUARD"),
+    check(reset_frames == expected and by_text("--:--") and not by_text("L: NEW") and helmet_is(1),
           "physical short press clears VOX and plays all eight reset frames for the selected helmet")
     inbox[group_id].append((808, "L", "AFTER")); lcd(3); run(25)
     check(by_text("L: AFTER"), "VOX displays new messages after side-key reset")
     swipe(1); lcd(0); swipe(2)
     check(navigation == [(7, 0), (0x48, 0)], "left opens the configured menu and right opens the quick panel")
     lcd(0)
-    vox_button = next(o for o in walk(scr) if vox_tabs.intersection(children(e, o)))
-    e.call(A["event_send"], vox_button, 5, 0)
+    e.call(A["event_send"], mode_title, 5, 0)
     check(navigation[-1:] == [(7, 0x4457)], "holding the VOX tab still reaches RITES with a stock menu")
     boot_word = 0x200fb4e4 + 0x10 * 0x30 + 0x14
     e.w32(boot_word, 0xd3a70001)

@@ -38,7 +38,7 @@
 #define NOTICE_GROUP_ID 0x118
 #define TICK_MS 50
 #define SCAN_MS 5000
-#define ROWS 4
+#define ROWS 6
 #define LOG_HISTORY 32
 #define SAVE_PATH "/user/dw_face.sav"
 #define SAVE_MAGIC 0x33465744u                                                  /* "DWF3" */
@@ -56,12 +56,13 @@ static const u16 FACE_INK[THEMES] = { 0x74ff, 0xfbae, 0xedea, 0x6ed9, 0xd5b0, 0x
 #define MUTED 0x9cf4
 #define DIVIDER 0x31c7
 /* Coordinates in the approved 256 x 402 layouts. */
-typedef struct { u8 hx, hy, dx, dy, bx, by, centered; } Layout;
-static const Layout LAYOUT[THEMES] = {
-    {69,70,16,199,181,18,0}, {109,74,21,200,185,18,0},
-    {71,158,14,58,182,59,0}, {84,71,0,200,183,18,1},
-    {78,163,16,64,183,18,0}, {76,71,0,202,183,18,1},
-};
+/* Same frame rectangles as gen_fit3_helmet.PORTRAITS, centred on (128,97). */
+static const u8 HELMET_SIZE[THEMES][2] = {{119,94},{112,99},{114,94},{88,90},{98,93},{104,101}};
+#define hr_current() F(0x2c0cf38c, u32, (void))()
+/* Stock health DB loads stress-last.rec into this aligned, 16-byte record.
+   The point and continuous service records carry time at +0 and score at +6. */
+typedef struct { u32 timestamp; short timezone; u8 score, rest[9]; } StressRecord;
+#define LAST_STRESS ((volatile const StressRecord *)0x20108a3cu)
 #define C_BRASS 0xb449
 #define C_BRASSD 0x5a24
 #define C_KEYBG 0x0840
@@ -197,13 +198,13 @@ typedef struct {
     u32 ch_ms, ch_ref, now, last_scan, dirty_t;
     NoticeGroup *groups; u8 *rec;
     char tmp[128], vox_hm[6];
-    lv_obj_t *head, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS];
-    lv_obj_t *tab[3], *tab_lab[3], *big, *sub, *key[2], *key_lab[2], *fx;
+    lv_obj_t *heart, *stress, *plate, *helm, *date, *clock, *ampm, *battery, *bat_fill, *pct, *steps, *rule, *logtitle, *voxhdr, *row[ROWS];
+    lv_obj_t *big, *sub, *key[2], *key_lab[2], *fx;
     lv_timer_t *timer, *spin_timer;
     u8 helmet_held; u32 helmet_press_t;
     u8 fx_kind, fx_i, fx_n, spin_i; u32 fx_t, fx_ms, spin_t, status_t;
-    char c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_steps[20], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
-    PixFont f_clock2, f_pct, f_small2, f_label, f_tab, f_log;
+    char c_heart[5], c_stress[5], c_date[20], c_clock[12], c_ampm[4], c_pct[6], c_steps[20], c_vox[32],  c_row[ROWS][TX_LINE_BYTES + 2], c_big[10], c_sub[24];
+    PixFont f_clock2, f_date, f_label, f_tab, f_log;
     HgReader hg;
 } Face;
 
@@ -327,52 +328,38 @@ static void scan_notices(Face *s, int announce) {
 
 /* ================= drawing ================= */
 static void place_clock(Face *s) {
-    const Layout *l = &LAYOUT[s->theme];
     int width = 8 * PF_CLOCK.w * 2;
-    int x = l->centered ? (SCREEN_W-width-(s->clock12 ? 24 : 0))/2 : l->dx;
-    lv_obj_set_pos(s->clock, x, l->dy+25);
-    lv_obj_set_pos(s->ampm, x+width+6, l->dy+38);
+    int x = (SCREEN_W-width-(s->clock12 ? 26 : 0))/2;
+    lv_obj_set_pos(s->clock, x, 181);
+    lv_obj_set_pos(s->ampm, x+width+5, 194);
 }
 static void apply_theme(Face *s) {
     u32 t = s->theme;
-    const Layout *l = &LAYOUT[t];
-    lv_label_set_text(s->head, HELMET_NAME[t]); /* also readable in a build without artwork */
-    set_text_color(s->head, FACE_INK[t]);
     img_file(s->plate, 'p', t, 0);
-    lv_obj_set_pos(s->helm, l->hx, l->hy);
-    lv_obj_set_pos(s->date, l->dx, l->dy);
-    lv_obj_set_width(s->date, l->centered ? SCREEN_W : 162);
-    set_text_align(s->date, l->centered ? ALIGN_CENTER : ALIGN_LEFT);
-    lv_obj_set_pos(s->battery, l->bx, l->by+2);
-    lv_obj_set_pos(s->pct, l->bx+24, l->by);
+    lv_obj_set_pos(s->helm, (SCREEN_W-HELMET_SIZE[t][0])/2, 97-HELMET_SIZE[t][1]/2);
     set_border_color(s->battery, FACE_INK[t]); set_bg_color(s->bat_fill, FACE_INK[t]);
     set_text_color(s->logtitle, FACE_INK[t]); set_bg_color(s->rule, FACE_INK[t]); set_text_color(s->ampm, FACE_INK[t]);
     set_text_color(s->big, WHITE_INK); set_text_color(s->sub, MUTED);
     for (int i=0; i<2; i++) set_text_color(s->key_lab[i], FACE_INK[t]);
     img_file(s->helm, 'h', t, s->spin_i);
 }
-static void style_tabs(Face *s) {
-    u32 t = s->theme;
-    for (int i = 0; i < 3; i++) {
-        int a = i == s->mode;
-        set_border_width(s->tab[i], 1); set_border_color(s->tab[i], a ? FACE_INK[t] : DIVIDER);
-        set_bg_color(s->tab[i], a ? FACE_INK[t] : PAPER);
-        set_text_color(s->tab_lab[i], a ? PAPER : MUTED);
-    }
+static void show_mode(Face *s) {
+    static const char *const modes[] = {"VOX", "CHRONO", "TALLY"};
     int vox = s->mode == 0;
-    show(s->logtitle, vox); show(s->voxhdr, vox);
+    lv_label_set_text(s->logtitle, modes[s->mode]);
+    show(s->voxhdr, vox);
     for (int r = 0; r < ROWS; r++) show(s->row[r], vox);
     show(s->big, !vox); show(s->sub, !vox); show(s->key[0], !vox); show(s->key[1], !vox);
     if (s->mode == 1) { lv_label_set_text(s->key_lab[0], s->ch_run ? "STOP" : "GO"); lv_label_set_text(s->key_lab[1], "SET"); }
     if (s->mode == 2) { lv_label_set_text(s->key_lab[0], "+1"); lv_label_set_text(s->key_lab[1], "-1"); }
 }
 
-/* IEEE-754 single (the bits of the stored float) -> 0..100, rounded half up; negative, NaN or not set -> 0, over 100 -> 100 */
+/* Decode the stored float without the hard-float ABI. 101 denotes an unavailable reading. */
 static u32 float_percent(u32 bits)
 {
     u32 e = bits >> 23 & 0xffu, m = (bits & 0x7fffffu) | 0x800000u;
-    if (bits >> 31 || e < 126u || e == 0xffu) return 0;                   /* negative, below 0.5, NaN */
-    if (e > 133u) return 100u;                                             /* 128 and over */
+    if (bits > 0x42c80000u) return 101; /* above 100, negative, non-finite, or unread */
+    if (e < 126u) return 0;
     u32 v = (((m << 1) >> (150u - e)) + 1u) >> 1;                       /* value * 2, then rounded half up */
     return v > 100u ? 100u : v;
 }
@@ -380,7 +367,7 @@ static u32 float_percent(u32 bits)
 static u32 battery_percent(void)
 {
     u8 rec[BAT_SIZE];
-    for (u32 i = 0; i < BAT_SIZE; i++) rec[i] = 0;
+    for (u32 i = 0; i < BAT_SIZE; i++) rec[i] = 0xff;
     store_read(BAT_KEY, rec, BAT_SIZE);
     return float_percent((u32)rec[BAT_PERCENT] | (u32)rec[BAT_PERCENT+1] << 8 | (u32)rec[BAT_PERCENT+2] << 16 | (u32)rec[BAT_PERCENT+3] << 24);
 }
@@ -405,9 +392,18 @@ static void render(Face *s) {
     if (s->now - s->status_t >= STATUS_MS) {
         s->status_t = s->now;
         u32 bat = battery_percent();
-        lv_obj_set_size(s->bat_fill, (i32)(16u * bat / 100u), 6);
-        p = putn(b, bat, 1); put(p, "%"); TXT(s->pct, s->c_pct, b);
-        putn(put(b, "STEPS "), steps_today(), 1);
+        lv_obj_set_size(s->bat_fill, bat <= 100 ? (i32)(12u * bat / 100u) : 0, 5);
+        if (bat <= 100) put(putn(b, bat, 1), "%"); else put(b, "--");
+        TXT(s->pct, s->c_pct, b);
+        u32 hr = hr_current();
+        if (hr && hr < 255) putn(b, hr, 1); else put(b, "--");
+        TXT(s->heart, s->c_heart, b);
+        u32 timestamp = LAST_STRESS->timestamp, score = LAST_STRESS->score;
+        if (timestamp && score <= 100) putn(b, score, 1); else put(b, "--");
+        TXT(s->stress, s->c_stress, b);
+        u32 steps = steps_today();
+        if (steps >= 1000) putn(put(putn(b, steps / 1000, 1), ","), steps % 1000, 3);
+        else putn(b, steps, 1);
         TXT(s->steps, s->c_steps, b);
     }
 
@@ -462,7 +458,7 @@ static void check_helmet_hold(Face *s, u32 now) {
     s->helmet_held = 0;
     s->theme = (u8)((s->theme + 1) % THEMES);
     settings_save(s);
-    apply_theme(s); place_clock(s); style_tabs(s); render(s);
+    apply_theme(s); place_clock(s); show_mode(s); render(s);
 }
 static void on_helmet(lv_event_t *e) {
     Face *s = (Face *)lv_event_get_user_data(e);
@@ -476,10 +472,11 @@ static void on_helmet(lv_event_t *e) {
     case EV_GESTURE: s->helmet_held = 0; break;
     }
 }
-static void on_tab(lv_event_t *e) {
-    Face *s = (Face *)lv_event_get_user_data(e); lv_obj_t *o = lv_event_get_target(e);
+static void on_mode_title(lv_event_t *e) {
+    Face *s = (Face *)lv_event_get_user_data(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;
-    for (u8 i = 0; i < 3; i++) if (s->tab[i] == o && s->mode != i) { s->mode = i; s->now = lv_tick_get(); motor_once(1, 1); style_tabs(s); render(s); }
+    s->mode = (s->mode + 1) % 3; s->now = lv_tick_get();
+    motor_once(1, 1); show_mode(s); render(s);
 }
 static void on_key(lv_event_t *e) {
     Face *s = (Face *)lv_event_get_user_data(e); lv_obj_t *o = lv_event_get_target(e); u32 code = lv_event_get_code(e);
@@ -494,7 +491,7 @@ static void on_key(lv_event_t *e) {
         if (!k) s->tally++; else s->tally = (code == EV_LONG_PRESSED || !s->tally) ? 0 : s->tally - 1;
         s->dirty = 1; s->dirty_t = s->now;
     }
-    style_tabs(s); render(s);
+    show_mode(s); render(s);
 }
 static void on_clock(lv_event_t *e) {                                           /* tap the time: 12 h <-> 24 h */
     Face *s = (Face *)lv_event_get_user_data(e);
@@ -508,7 +505,7 @@ static void tick(lv_timer_t *tm) {
     check_helmet_hold(s, s->now);
     if (s->keep_on) wm_touch_keepalive();
     if (s->ch_run && PRESET_MIN[s->ch_preset] && s->ch_ms + (s->now - s->ch_ref) >= (u32)PRESET_MIN[s->ch_preset] * 60000u) {
-        s->ch_run = 0; s->ch_ms = 0; motor_once(4, 1); tx_wrap(&s->q, "[CHRONO] TIME UP!", 1); style_tabs(s);
+        s->ch_run = 0; s->ch_ms = 0; motor_once(4, 1); tx_wrap(&s->q, "[CHRONO] TIME UP!", 1); show_mode(s);
     }
     if (!s->typing && s->q.head != s->q.tail) {
         mcopy(&s->cur, &s->q.q[s->q.head++ % TX_QUEUE], sizeof(Line));
@@ -540,31 +537,32 @@ static Face *face_create(lv_obj_t *root) {
     s->rec = (u8 *)app_malloc(NOTICE_REC_SIZE);
     hg_open(&s->hg);
     s->now = lv_tick_get(); settings_load(s);
-    const void *F_CLOCK2 = pf_init(&s->f_clock2, &PF_CLOCK, 2, 0, 0), *F_PCT = pf_init(&s->f_pct, &PF_CLOCK, 1, 0, 0), *F_SMALL2 = pf_init(&s->f_small2, &PF_SMALL, 2, 0, 1);
+    const void *F_CLOCK2 = pf_init(&s->f_clock2, &PF_CLOCK, 2, 0, 0), *F_DATE = pf_init(&s->f_date, &PF_SMALL, 1, 0, 1);
     const void *F_LABEL = pf_init(&s->f_label, &PF_LABEL, 1, 0, 1), *F_TAB = pf_init(&s->f_tab, &PF_TAB, 1, 0, 0), *F_LOG = pf_init(&s->f_log, &PF_LOG, 1, 1, 0);
     s->f_log.hg = &s->hg;
 
     set_bg_color(root, PAPER); set_bg_opa(root, 255);
-    s->head = mk_text(root, 14, 15, 170, F_TAB, WHITE_INK, ALIGN_LEFT, "");
     s->plate = lv_img_create(root); lv_obj_set_pos(s->plate, 0, 0);
     lv_obj_clear_flag(s->plate, FL_CLICKABLE);
     s->helm = lv_img_create(root);
     lv_obj_add_flag(s->helm, FL_CLICKABLE);
     lv_obj_clear_flag(s->helm, FL_PRESS_LOCK | FL_SCROLLABLE);
     lv_obj_add_event_cb(s->helm, on_helmet, 0, s);
-    s->date = mk_text(root, 0, 0, 162, F_SMALL2, MUTED, ALIGN_LEFT, "");
+    s->date = mk_text(root, 0, 158, SCREEN_W, F_DATE, MUTED, ALIGN_CENTER, "");
     s->clock = mk_text(root, 0, 0, 8*PF_CLOCK.w*2+1, F_CLOCK2, WHITE_INK, ALIGN_LEFT, "");
     s->ampm = mk_text(root, 0, 0, 20, F_LABEL, WHITE_INK, ALIGN_LEFT, "");
     lv_obj_add_flag(s->clock, FL_CLICKABLE); lv_obj_add_event_cb(s->clock, on_clock, 0, s);
     lv_obj_add_flag(s->ampm, FL_CLICKABLE); lv_obj_add_event_cb(s->ampm, on_clock, 0, s);
-    s->battery = frame_box(root, 0, 0, 20, 10, WHITE_INK, 1);
-    s->bat_fill = mk_box(s->battery, 1, 1, 1, 6, 0, WHITE_INK);
-    s->pct = mk_text(root, 0, 0, 49, F_PCT, WHITE_INK, ALIGN_LEFT, "");
-    s->steps = mk_text(root, 15, 266, 226, F_LABEL, WHITE_INK, ALIGN_RIGHT, "");
-    s->rule = mk_box(root, 14, 283, 228, 1, 0, WHITE_INK);
-    s->logtitle = mk_text(root, 15, 287, 80, F_LABEL, WHITE_INK, ALIGN_LEFT, "VOX");
-    s->voxhdr = mk_text(root, 143, 287, 98, F_LABEL, MUTED, ALIGN_RIGHT, "");
-    for (int r=0; r<ROWS; r++) s->row[r] = mk_text(root, 15, 302+13*r, 228, F_LOG, WHITE_INK, ALIGN_LEFT, "");
+    s->battery = frame_box(root, 203, 13, 16, 9, WHITE_INK, 1);
+    s->bat_fill = mk_box(s->battery, 1, 1, 1, 5, 0, WHITE_INK);
+    s->pct = mk_text(root, 222, 10, 34, F_LOG, WHITE_INK, ALIGN_LEFT, "");
+    s->heart = mk_text(root, 27, 10, 28, F_LOG, WHITE_INK, ALIGN_LEFT, "");
+    s->steps = mk_text(root, 77, 10, 67, F_LOG, WHITE_INK, ALIGN_LEFT, "");
+    s->stress = mk_text(root, 166, 10, 32, F_LOG, WHITE_INK, ALIGN_LEFT, "");
+    s->rule = mk_box(root, 14, 233, 228, 1, 0, WHITE_INK);
+    s->logtitle = mk_text(root, 15, 245, 80, F_LABEL, WHITE_INK, ALIGN_LEFT, "VOX");
+    s->voxhdr = mk_text(root, 143, 245, 98, F_LABEL, MUTED, ALIGN_RIGHT, "");
+    for (int r=0; r<ROWS; r++) s->row[r] = mk_text(root, 15, 268+20*r, 228, F_LOG, WHITE_INK, ALIGN_LEFT, "");
     s->big = mk_text(root, 8, 287, 116, F_CLOCK2, 0xffff, ALIGN_CENTER, "");
     s->sub = mk_text(root, 8, 322, 116, F_LABEL, 0xffff, ALIGN_CENTER, "");
     for (int i = 0; i < 2; i++) {
@@ -572,15 +570,11 @@ static Face *face_create(lv_obj_t *root) {
         s->key_lab[i] = mk_text(s->key[i], 0, 12, 54, F_TAB, 0xffff, ALIGN_CENTER, "");
         lv_obj_add_event_cb(s->key[i], on_key, 0, s);
     }
-    static const char *const TABS[3] = { "VOX", "CHRONO", "TALLY" };
-    for (int i = 0; i < 3; i++) {
-        s->tab[i] = frame_box(root, 13 + 77 * i, 362, 72, 29, C_BRASSD, 1); set_bg_color(s->tab[i], C_KEYBG);
-        s->tab_lab[i] = mk_text(s->tab[i], 0, 5, 72, F_TAB, 0xffff, ALIGN_CENTER, TABS[i]);
-        lv_obj_add_event_cb(s->tab[i], on_tab, 0, s);
-    }
+    lv_obj_add_flag(s->logtitle, FL_CLICKABLE);
+    lv_obj_add_event_cb(s->logtitle, on_mode_title, EV_CLICKED, s);
     s->fx = lv_img_create(root); lv_obj_set_pos(s->fx, 0, 0); show(s->fx, 0);   /* last: on top of everything */
 
-    apply_theme(s); place_clock(s); style_tabs(s);
+    apply_theme(s); place_clock(s); show_mode(s);
     scan_notices(s, 0);
     if (s->now < FX_BOOT_UNTIL) fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
     s->spin_t = s->now;
@@ -602,7 +596,7 @@ static void face_enter(Face *s) {
     if (!s) return;
     u8 th = s->theme; settings_load(s);
     s->now = lv_tick_get();
-    if (th != s->theme) { apply_theme(s); style_tabs(s); }
+    if (th != s->theme) { apply_theme(s); show_mode(s); }
     scan_notices(s, 1);
     place_clock(s); s->status_t = s->now - STATUS_MS; render(s);
 }

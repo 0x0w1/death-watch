@@ -87,7 +87,7 @@ u32 message_popup(u32 op, u32 id, u32 arg, u32 anim, u32 enter, u32 leave, u32 d
             Face *s = h->vox;
             s->now = lv_tick_get();
             s->mode = 0;
-            style_tabs(s);
+            show_mode(s);
             scan_notices(s, 0);
             s->fx_n = 0;
             show(s->fx, 0);
@@ -146,7 +146,7 @@ static lv_obj_t *home_build(int pending) {
     fill8(h, 0, sizeof(Home)); h->magic = HOME_MAGIC; h->scr = scr;
     USER_DATA(scr) = h;
     h->vox = face_create(scr);                                   /* keeps the display on only with SCREEN: ON (RITES) */
-    if (h->vox) lv_obj_add_event_cb(h->vox->tab[0], on_rites_shortcut, EV_LONG_PRESSED, h);
+    if (h->vox) lv_obj_add_event_cb(h->vox->logtitle, on_rites_shortcut, EV_LONG_PRESSED, h);
     else mk_text(scr, 14, 150, 228, FT_LOG, C_FG[0], ALIGN_CENTER, "COGITATOR FAULT\nSWIPE UP: RITES");
     if (pending) { h->pending = 1; h->healthy_t = lv_timer_create(on_healthy, HEALTHY_MS, h); }
     lv_obj_add_event_cb(scr, on_home_screen, 0, h);
@@ -177,7 +177,7 @@ __attribute__((section(".text.hook.home_event"))) u32 home_event(u32 cls, u32 ki
         scan_notices(s, 0); /* mark messages already in the inbox before clearing */
         s->helmet_held = 0;
         s->mode = 0;
-        style_tabs(s);
+        show_mode(s);
         clear_log(s);
         fx_start(s, 'b', FX_BOOT, FX_BOOT_MS);
         return 0;

@@ -334,6 +334,22 @@ class Fx(unittest.TestCase):
                 self.assertLessEqual(right, width)
                 self.assertLessEqual(bottom, height)
 
+    def test_marks_are_fixed_over_all_six_turns(self):
+        import gen_fit3_helmet as g
+        import numpy as np
+        from PIL import Image
+        frames = g.generate()
+        with Image.open(g.PLATES) as source:
+            for theme, (x, y, w, h) in enumerate(g.PORTRAITS):
+                self.assertLessEqual(abs(2*x + w - 256), 1)
+                self.assertLessEqual(abs(2*y + h - 194), 1)
+                plate = source.crop((x, theme*g.PLATE_HEIGHT+y, x+w, theme*g.PLATE_HEIGHT+y+h))
+                fixed = np.frombuffer(g.encode(plate), "<u2", offset=4).reshape(h, w)
+                for frame in range(16):
+                    alpha = np.asarray(g.sprite(theme, frame).getchannel("A"))[:h,:w]
+                    actual = np.frombuffer(frames[g.name(theme, frame)], "<u2", offset=4).reshape(h, w)
+                    np.testing.assert_array_equal(actual[alpha == 0], fixed[alpha == 0])
+
     def test_frames(self):
         import gen_fit3_fx as g, zlib
         a = g.generate()

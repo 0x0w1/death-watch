@@ -56,10 +56,11 @@ def sprite(theme, i):
     return artwork().crop((x, y, x + W_, y + H_))
 
 
-PLATES = ATLAS.parent.parent / "watchfaces/header-plates.png"
-# Screen position and panel size, also used by the emulator review.
-PORTRAITS = ((69,70,119,94), (109,74,112,99), (71,158,114,94),
-             (84,71,88,90), (78,163,98,93), (76,71,104,101))
+PLATES = ATLAS.parent / "health-plates.png"
+PLATE_HEIGHT = 151
+# The atlas uses a fixed local pivot for all 16 frames of each helmet.
+PORTRAITS = tuple(((256-w)//2, 97-h//2, w, h)
+                  for w,h in ((119,94), (112,99), (114,94), (88,90), (98,93), (104,101)))
 
 
 def generate(cache=None):
@@ -74,7 +75,7 @@ def generate(cache=None):
     with Image.open(PLATES) as image:
         plates = image.convert("RGB")
     for theme, (x, y, w, h) in enumerate(PORTRAITS):
-        header = plates.crop((0, theme*283, 256, (theme+1)*283))
+        header = plates.crop((0, theme*PLATE_HEIGHT, 256, (theme+1)*PLATE_HEIGHT))
         frames[f"dw_p{theme}00.bin"] = indexed(header)
         for i in range(FRAMES):
             filename = name(theme, i)
